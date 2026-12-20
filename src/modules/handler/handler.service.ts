@@ -17,6 +17,7 @@ import { ERRORS } from '@libs/contracts/constants/errors';
 
 import { DropConnectionsEvent } from '../_plugin/events/drop-connections';
 import { InternalService } from '../internal/internal.service';
+import { MitaService } from '../mita/mita.service';
 import {
     AddUserRequestDto,
     AddUsersRequestDto,
@@ -36,6 +37,7 @@ export class HandlerService implements OnModuleInit {
         @InjectXtls() private readonly xtlsApi: XtlsApi,
         private readonly internalService: InternalService,
         private readonly eventBus: EventBus,
+        private readonly mitaService: MitaService,
     ) {}
 
     public async onModuleInit(): Promise<void> {
@@ -183,6 +185,8 @@ export class HandlerService implements OnModuleInit {
                 );
             }
 
+            await this.mitaService.addUser(userId, hashData.vlessUuid);
+
             return ok(new AddUserResponseModel(true, null));
         } catch (error) {
             this.logger.error(error);
@@ -202,6 +206,7 @@ export class HandlerService implements OnModuleInit {
             const inboundTags = this.internalService.getXtlsConfigInbounds();
 
             if (inboundTags.size === 0) {
+                await this.mitaService.removeUsers([username]);
                 return ok(new RemoveUserResponseModel(true, null));
             }
 
@@ -217,6 +222,7 @@ export class HandlerService implements OnModuleInit {
             }
 
             this.eventBus.publish(new DropConnectionsEvent(userIps));
+            await this.mitaService.removeUsers([username]);
 
             if (response.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(response, null, 2));
@@ -343,6 +349,13 @@ export class HandlerService implements OnModuleInit {
                 }
             }
 
+            await this.mitaService.addUsers(
+                users.map((user) => ({
+                    username: user.userData.userId,
+                    password: user.userData.vlessUuid,
+                })),
+            );
+
             return ok(new AddUserResponseModel(true, null));
         } catch (error) {
             this.logger.error(error);
@@ -370,6 +383,7 @@ export class HandlerService implements OnModuleInit {
             const inboundTags = this.internalService.getXtlsConfigInbounds();
 
             if (inboundTags.size === 0) {
+                await this.mitaService.removeUsers(data.users.map((user) => user.userId));
                 return ok(new RemoveUserResponseModel(true, null));
             }
 
@@ -395,6 +409,8 @@ export class HandlerService implements OnModuleInit {
 
                 this.eventBus.publish(new DropConnectionsEvent(userIps));
             }
+
+            await this.mitaService.removeUsers(data.users.map((user) => user.userId));
 
             if (removeUsersResponse.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(removeUsersResponse, null, 2));

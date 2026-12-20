@@ -18,6 +18,11 @@ printf '%s' "$INTERNAL_REST_TOKEN"  > "$ENV_DIR/INTERNAL_REST_TOKEN"
 printf '%s' "$INTERNAL_SOCKET_PATH" > "$ENV_DIR/INTERNAL_SOCKET_PATH"
 printf '%s' "$XTLS_API_SOCKET_PATH" > "$ENV_DIR/XTLS_API_SOCKET_PATH"
 
+MITA_CONFIG_JSON_FILE="${MITA_CONFIG_JSON_FILE:-/var/lib/mita/server.json}"
+MITA_UDS_PATH="${MITA_UDS_PATH:-/var/run/mita/mita.sock}"
+printf '%s' "$MITA_CONFIG_JSON_FILE" > "$ENV_DIR/MITA_CONFIG_JSON_FILE"
+printf '%s' "$MITA_UDS_PATH" > "$ENV_DIR/MITA_UDS_PATH"
+
 if [ -n "${CUSTOM_CORE_URL:-}" ]; then
     echo "[init-env] CUSTOM_CORE_URL is set, downloading custom core from: $CUSTOM_CORE_URL"
     rm -f /usr/local/bin/xray

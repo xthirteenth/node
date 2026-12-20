@@ -23,6 +23,16 @@ export const configSchema = z
         INTERNAL_REST_TOKEN: z.string(),
         INTERNAL_SOCKET_PATH: z.string(),
         XTLS_API_SOCKET_PATH: z.string(),
+        MIERU_ENABLED: booleanString(),
+        MIERU_PORT: z
+            .string()
+            .default('0')
+            .transform((port) => Number.parseInt(port, 10))
+            .refine(
+                (port) => Number.isInteger(port) && port >= 0 && port <= 65535,
+                'Must be a port number between 0 and 65535.',
+            ),
+        MIERU_PROTOCOL: z.enum(['TCP', 'UDP']).default('TCP'),
         NFTABLES_TABLE_NAME: z
             .string()
             .default('remnanode')
@@ -49,6 +59,13 @@ export const configSchema = z
                     message: 'Invalid SECRET_KEY payload',
                 });
             }
+        }
+        if (data.MIERU_ENABLED && data.MIERU_PORT === 0) {
+            ctx.issues.push({
+                code: 'custom',
+                input: data.MIERU_PORT,
+                message: 'MIERU_PORT must be set when MIERU_ENABLED is true.',
+            });
         }
     });
 

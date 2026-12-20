@@ -5,6 +5,8 @@ services:
     hostname: remnanode
     network_mode: host
     restart: always
+    volumes:
+      - mieru-data:/var/lib/mita
     cap_add:
       - NET_ADMIN
     ulimits:
@@ -14,3 +16,9 @@ services:
     environment:
       - NODE_PORT=2222
       - SECRET_KEY=""
+      - MIERU_ENABLED=${MIERU_ENABLED:-false}
+      - MIERU_PORT=${MIERU_PORT:-0}
+      - MIERU_PROTOCOL=${MIERU_PROTOCOL:-TCP}
+
+volumes:
+  mieru-data:

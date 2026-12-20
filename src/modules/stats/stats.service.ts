@@ -9,6 +9,7 @@ import { getSystemStats } from '@common/utils/get-system-stats';
 import { ERRORS } from '@libs/contracts/constants';
 
 import { GetTorrentBlockerReportsCountQuery } from '../_plugin/queries/get-torrent-blocker-reports-count';
+import { MitaService } from '../mita/mita.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { IGetUserOnlineStatusRequest } from './interfaces';
 import {
@@ -29,6 +30,7 @@ export class StatsService {
     constructor(
         @InjectXtls() private readonly xtlsSdk: XtlsApi,
         private readonly queryBus: QueryBus,
+        private readonly mitaService: MitaService,
     ) {}
     private readonly logger = new Logger(StatsService.name);
 
@@ -101,9 +103,30 @@ export class StatsService {
                 return fail(ERRORS.FAILED_TO_GET_USERS_STATS);
             }
 
+            const combinedUsers = new Map<
+                string,
+                { username: string; uplink: number; downlink: number }
+            >();
+            for (const user of response.data.users) {
+                combinedUsers.set(user.username, { ...user });
+            }
+
+            const mieruUsers = await this.mitaService.getUserStats(reset);
+            for (const user of mieruUsers) {
+                const current = combinedUsers.get(user.username);
+                if (current) {
+                    current.uplink += user.uplink;
+                    current.downlink += user.downlink;
+                } else {
+                    combinedUsers.set(user.username, { ...user });
+                }
+            }
+
             return ok(
                 new GetUsersStatsResponseModel(
-                    response.data.users.filter((user) => user.uplink !== 0 || user.downlink !== 0),
+                    Array.from(combinedUsers.values()).filter(
+                        (user) => user.uplink !== 0 || user.downlink !== 0,
+                    ),
                 ),
             );
 

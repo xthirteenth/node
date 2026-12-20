@@ -1,0 +1,12 @@
+#!/command/with-contenv sh
+set -eu
+
+mkdir -p /etc/mita /var/run/mita /var/lib/mita
+chown -R mita:mita /etc/mita /var/run/mita /var/lib/mita
+
+export MITA_CONFIG_JSON_FILE="${MITA_CONFIG_JSON_FILE:-/var/lib/mita/server.json}"
+export MITA_UDS_PATH="${MITA_UDS_PATH:-/var/run/mita/mita.sock}"
+export MITA_LOG_NO_TIMESTAMP="${MITA_LOG_NO_TIMESTAMP:-true}"
+
+exec 2>&1
+exec /command/s6-setuidgid mita /usr/local/bin/mita run

@@ -72,6 +72,26 @@ RUN apk add --no-cache curl \
     && rm -rf /tmp/*
 
 
+FROM alpine:3.21 AS mita
+
+ARG MITA_VERSION=3.41.0
+ARG TARGETARCH
+
+RUN apk add --no-cache curl tar \
+    && case "${TARGETARCH}" in \
+        amd64|arm64) ;; \
+        *) echo "Unsupported MITA TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && ARCHIVE="mita_${MITA_VERSION}_linux_${TARGETARCH}.tar.gz" \
+    && BASE="https://github.com/enfein/mieru/releases/download/v${MITA_VERSION}" \
+    && curl -fsSL -o "/tmp/${ARCHIVE}" "${BASE}/${ARCHIVE}" \
+    && curl -fsSL -o "/tmp/${ARCHIVE}.sha256.txt" "${BASE}/${ARCHIVE}.sha256.txt" \
+    && (cd /tmp && sha256sum -c "${ARCHIVE}.sha256.txt") \
+    && tar -xzf "/tmp/${ARCHIVE}" -C /tmp mita \
+    && install -m 0755 /tmp/mita /usr/local/bin/mita \
+    && rm -f "/tmp/${ARCHIVE}" "/tmp/${ARCHIVE}.sha256.txt" /tmp/mita
+
+
 FROM scratch AS integration-bin
 
 
@@ -94,6 +114,7 @@ COPY --from=build /opt/app/dist ./dist
 COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
 COPY --from=xray /usr/local/share/xray/geoip.dat /usr/local/share/xray/geoip.dat
 COPY --from=xray /usr/local/share/xray/geosite.dat /usr/local/share/xray/geosite.dat
+COPY --from=mita /usr/local/bin/mita /usr/local/bin/mita
 COPY --from=asn /usr/local/share/asn /usr/local/share/asn
 COPY --from=geocheck /usr/local/bin/geocheck /usr/local/bin/geocheck
 
@@ -101,14 +122,17 @@ COPY docker/rootfs/ /
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates wget xz-utils \
+        ca-certificates wget xz-utils passwd \
     && S6_ARCH="$(uname -m)" \
     && wget -qO /tmp/s6-noarch.tar.xz "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz" \
     && wget -qO /tmp/s6-arch.tar.xz "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-${S6_ARCH}.tar.xz" \
     && xz -dc /tmp/s6-noarch.tar.xz | tar -C / -xpf - \
     && xz -dc /tmp/s6-arch.tar.xz | tar -C / -xpf - \
     && rm -f /tmp/s6-noarch.tar.xz /tmp/s6-arch.tar.xz \
-    && mkdir -p /var/log/xray \
+    && groupadd --system mita \
+    && useradd --system --gid mita --home-dir /var/lib/mita --no-create-home --shell /usr/sbin/nologin mita \
+    && mkdir -p /etc/mita /var/run/mita /var/lib/mita /var/log/xray \
+    && chown -R mita:mita /etc/mita /var/run/mita /var/lib/mita \
     && chmod +x /etc/s6-overlay/scripts/init-env.sh \
         /etc/s6-overlay/s6-rc.d/xray/run \
         /etc/s6-overlay/s6-rc.d/xray-log/run \
