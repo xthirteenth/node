@@ -57,7 +57,7 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Verify bundled engines
         run: |
-          docker run --rm --entrypoint /usr/local/bin/mita aexva/remnawave-node:mieru-ci --version
+          docker run --rm --entrypoint /usr/local/bin/mita aexva/remnawave-node:mieru-ci help | grep -E "metrics|user"
           docker run --rm --entrypoint /usr/local/bin/xray aexva/remnawave-node:mieru-ci version
       - name: Validate production Compose
         run: docker compose -f docker-compose-prod.yml config --quiet

@@ -111,7 +111,14 @@ export class StatsService {
                 combinedUsers.set(user.username, { ...user });
             }
 
-            const mieruUsers = await this.mitaService.getUserStats(reset);
+            const mieruUsers = await this.mitaService.getUserStats(reset).catch((error) => {
+                // Xray stats may already have been reset. Keep them flowing even if Mieru
+                // is temporarily unavailable; Mita's baseline is only advanced on success,
+                // so its accumulated traffic will be picked up by the next poll.
+                this.logger.error(`Failed to collect Mieru user stats: ${String(error)}`);
+                return [];
+            });
+
             for (const user of mieruUsers) {
                 const current = combinedUsers.get(user.username);
                 if (current) {

@@ -247,8 +247,8 @@ export class MitaService implements OnModuleInit {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
                 return {};
             }
-            this.logger.warn(`Unable to read Mieru traffic baseline: ${String(error)}`);
-            return {};
+            this.logger.error(`Unable to read Mieru traffic baseline: ${String(error)}`);
+            throw error;
         }
     }
 
