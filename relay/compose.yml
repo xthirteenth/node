@@ -1,0 +1,18 @@
+services:
+  aexva-relay:
+    image: node:24.22-trixie-slim
+    command: ["node", "/app/relay.mjs"]
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      RELAY_DATA_PORT: ${RELAY_DATA_PORT:?}
+      RELAY_CONTROL_PORT: ${RELAY_CONTROL_PORT:-9443}
+      RELAY_USER: ${RELAY_USER:-aexva}
+    volumes:
+      - ./relay.mjs:/app/relay.mjs:ro
+      - ./state:/state
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 64

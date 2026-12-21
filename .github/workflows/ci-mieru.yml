@@ -34,6 +34,8 @@ jobs:
         run: npm run typecheck
       - name: Test Mieru snapshot
         run: node --test test/mieru-snapshot.test.mjs
+      - name: Test cascade relay
+        run: node --test relay/relay.test.mjs
       - name: Lint
         run: npm run lint
       - name: Format changed source files
