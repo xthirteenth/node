@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
@@ -35,6 +36,8 @@ type IMitaStatsState = Record<string, { uplink: number; downlink: number }>;
 export class MitaService implements OnModuleInit {
     private readonly logger = new Logger(MitaService.name);
     private readonly statsMutex = getSemaphore();
+    private readonly configMutex = getSemaphore();
+    private synchronized = false;
     private readonly statsStatePath = '/var/lib/mita/aexva-stats-baseline.json';
     private readonly configFilePath =
         process.env.MITA_CONFIG_JSON_FILE ?? '/var/lib/mita/server.json';
@@ -48,24 +51,76 @@ export class MitaService implements OnModuleInit {
             return;
         }
 
-        const status = await this.runMita(['status']);
-        const port = this.config.get('MIERU_PORT');
-        const protocol = this.config.get('MIERU_PROTOCOL');
-
-        await this.applyConfigPatch({
-            portBindings: [{ port, protocol }],
-        });
-
-        if (!(await this.hasUsers())) {
-            if (status.includes('RUNNING')) {
-                await this.runMita(['stop']);
+        // s6 starts the RPC daemon concurrently with Nest. Do not restore stale users
+        // from disk before the panel sends its authoritative snapshot.
+        let status: string | undefined;
+        for (let attempt = 0; attempt < 20; attempt++) {
+            try {
+                status = await this.runMita(['status']);
+                break;
+            } catch (error) {
+                if (attempt === 19) throw error;
+                await delay(500);
             }
-            this.logger.log('Mieru is enabled but has no users yet; waiting for Remnawave sync.');
-            return;
         }
+        if (status?.includes('RUNNING')) {
+            await this.runMita(['stop']);
+        }
+        this.logger.log('Mieru is waiting for an authoritative panel user snapshot.');
+    }
 
-        await this.ensureProxyRunning(status);
-        this.logger.log(`Mieru server is enabled on ${protocol}:${port}.`);
+    public async syncUsers(users: IMitaUserInput[]): Promise<void> {
+        if (!this.isEnabled()) return;
+
+        await this.configMutex.acquire();
+        try {
+            const nextUsers = this.hashUsers(users);
+            const previous = await this.readConfig();
+            const portBindings = [
+                {
+                    port: this.config.get('MIERU_PORT'),
+                    protocol: this.config.get('MIERU_PROTOCOL'),
+                },
+            ];
+            const oldUsers = Array.isArray(previous.users) ? previous.users : [];
+            const unchanged =
+                this.synchronized &&
+                JSON.stringify(oldUsers) === JSON.stringify(nextUsers) &&
+                JSON.stringify(previous.portBindings) === JSON.stringify(portBindings);
+            if (!unchanged) {
+                await this.applyConfigPatch({ ...previous, portBindings, users: nextUsers }, true);
+            }
+            const status = await this.runMita(['status']);
+            if (nextUsers.length === 0) {
+                if (status.includes('RUNNING')) await this.runMita(['stop']);
+            } else if (!unchanged || !status.includes('RUNNING')) {
+                await this.ensureProxyRunning(status);
+            }
+            this.synchronized = true;
+        } catch (error) {
+            this.synchronized = false;
+            // Never keep serving a stale authorization snapshot after a failed sync.
+            await this.stopProxy().catch(() => undefined);
+            throw error;
+        } finally {
+            this.configMutex.release();
+        }
+    }
+
+    public async stop(): Promise<void> {
+        if (!this.isEnabled()) return;
+        await this.configMutex.acquire();
+        try {
+            this.synchronized = false;
+            await this.stopProxy();
+        } finally {
+            this.configMutex.release();
+        }
+    }
+
+    private async stopProxy(): Promise<void> {
+        const status = await this.runMita(['status']);
+        if (status.includes('RUNNING')) await this.runMita(['stop']);
     }
 
     public async addUser(username: string, password: string): Promise<void> {
@@ -77,6 +132,21 @@ export class MitaService implements OnModuleInit {
             return;
         }
 
+        await this.configMutex.acquire();
+        try {
+            if (!this.synchronized) throw new Error('Mieru is waiting for a full user sync.');
+            await this.applyConfigPatch({ users: this.hashUsers(users) });
+            await this.ensureProxyRunning();
+        } catch (error) {
+            this.synchronized = false;
+            await this.stopProxy().catch(() => undefined);
+            throw error;
+        } finally {
+            this.configMutex.release();
+        }
+    }
+
+    private hashUsers(users: IMitaUserInput[]): { name: string; hashedPassword: string }[] {
         const byUsername = new Map<string, { name: string; hashedPassword: string }>();
         for (const user of users) {
             if (!user.username || Buffer.byteLength(user.username, 'utf8') > 64) {
@@ -98,8 +168,7 @@ export class MitaService implements OnModuleInit {
             });
         }
 
-        await this.applyConfigPatch({ users: Array.from(byUsername.values()) });
-        await this.ensureProxyRunning();
+        return Array.from(byUsername.values()).sort((a, b) => a.name.localeCompare(b.name));
     }
 
     public async removeUsers(usernames: string[]): Promise<void> {
@@ -112,14 +181,21 @@ export class MitaService implements OnModuleInit {
             return;
         }
 
-        await this.runMita(['delete', 'user', ...uniqueUsernames]);
-        if (await this.hasUsers()) {
-            await this.ensureProxyRunning();
-        } else {
-            const status = await this.runMita(['status']);
-            if (status.includes('RUNNING')) {
-                await this.runMita(['stop']);
+        await this.configMutex.acquire();
+        try {
+            if (!this.synchronized) throw new Error('Mieru is waiting for a full user sync.');
+            await this.runMita(['delete', 'user', ...uniqueUsernames]);
+            if (await this.hasUsers()) {
+                await this.ensureProxyRunning();
+            } else {
+                await this.stopProxy();
             }
+        } catch (error) {
+            this.synchronized = false;
+            await this.stopProxy().catch(() => undefined);
+            throw error;
+        } finally {
+            this.configMutex.release();
         }
     }
 
@@ -195,26 +271,32 @@ export class MitaService implements OnModuleInit {
         await this.runMita(['start']);
     }
 
-    private async hasUsers(): Promise<boolean> {
+    private async readConfig(): Promise<Record<string, unknown>> {
         try {
-            const content = await readFile(this.configFilePath, 'utf8');
-            const config = JSON.parse(content) as { users?: unknown[] };
-            return Array.isArray(config.users) && config.users.length > 0;
+            return JSON.parse(await readFile(this.configFilePath, 'utf8')) as Record<
+                string,
+                unknown
+            >;
         } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-                return false;
+                return {};
             }
             throw error;
         }
     }
 
-    private async applyConfigPatch(patch: Record<string, unknown>): Promise<void> {
+    private async hasUsers(): Promise<boolean> {
+        const config = await this.readConfig();
+        return Array.isArray(config.users) && config.users.length > 0;
+    }
+
+    private async applyConfigPatch(patch: Record<string, unknown>, replace = false): Promise<void> {
         const tempDirectory = await mkdtemp(join(tmpdir(), 'aexva-mita-'));
         const configPath = join(tempDirectory, 'patch.json');
 
         try {
             await writeFile(configPath, JSON.stringify(patch), { encoding: 'utf8', mode: 0o600 });
-            await this.runMita(['apply', 'config', configPath]);
+            await this.runMita([replace ? 'replace' : 'apply', 'config', configPath]);
         } finally {
             await rm(tempDirectory, { recursive: true, force: true });
         }

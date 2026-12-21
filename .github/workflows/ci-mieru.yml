@@ -32,6 +32,8 @@ jobs:
         run: npm ci --prefer-offline --no-audit --no-fund
       - name: TypeScript
         run: npm run typecheck
+      - name: Test Mieru snapshot
+        run: node --test test/mieru-snapshot.test.mjs
       - name: Lint
         run: npm run lint
       - name: Format changed source files
@@ -40,6 +42,9 @@ jobs:
   docker:
     name: Build and smoke-test Node image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,4 +65,19 @@ jobs:
           docker run --rm --entrypoint /usr/local/bin/mita aexva/remnawave-node:mieru-ci help | grep -E "metrics|user"
           docker run --rm --entrypoint /usr/local/bin/xray aexva/remnawave-node:mieru-ci version
       - name: Validate production Compose
+        env:
+          AEXVA_NODE_IMAGE: aexva/remnawave-node:mieru-ci
         run: docker compose -f docker-compose-prod.yml config --quiet
+      - name: Login to AEXVA registry
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested image by commit SHA
+        if: github.event_name == 'push'
+        run: |
+          image=ghcr.io/xthirteenth/node:sha-${GITHUB_SHA}
+          docker tag aexva/remnawave-node:mieru-ci "$image"
+          docker push "$image"

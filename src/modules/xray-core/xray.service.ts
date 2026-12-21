@@ -23,6 +23,8 @@ import { RunPostStartCommand } from '../_plugin/commands/run-post-start/run-post
 import { RunPreStartCommand } from '../_plugin/commands/run-pre-start/run-pre-start.command';
 import { GetTorrentBlockerStateQuery } from '../_plugin/queries/get-torrent-blocker-state';
 import { InternalService } from '../internal/internal.service';
+import { extractMieruUsers } from '../mita/extract-mieru-users';
+import { MitaService } from '../mita/mita.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { CoreLoaderService } from './core-loader.service';
 import { GeodataService } from './geodata.service';
@@ -69,6 +71,7 @@ export class XrayService implements OnApplicationBootstrap {
         private readonly configService: TypedConfigService,
         private readonly queryBus: QueryBus,
         private readonly commandBus: CommandBus,
+        private readonly mitaService: MitaService,
     ) {
         this.internal = {
             socketPath: this.configService.getOrThrow('INTERNAL_SOCKET_PATH'),
@@ -164,6 +167,7 @@ export class XrayService implements OnApplicationBootstrap {
                 }
 
                 if (!shouldRestart) {
+                    await this.syncMieruUsers(body);
                     return ok(
                         new StartXrayResponseModel(
                             true,
@@ -239,6 +243,7 @@ export class XrayService implements OnApplicationBootstrap {
 
             this.isXrayOnline = true;
 
+            await this.syncMieruUsers(body);
             await this.refreshXrayVersion();
 
             this.logger.log(`✔ XRay Core v${this.xrayVersion} is up and running.`);
@@ -287,6 +292,22 @@ export class XrayService implements OnApplicationBootstrap {
         }
     }
 
+    private async syncMieruUsers(body: StartXrayCommand.Request): Promise<void> {
+        if (!this.configService.get('MIERU_ENABLED')) return;
+        try {
+            await this.mitaService.syncUsers(
+                extractMieruUsers(
+                    body.xrayConfig,
+                    body.internals.hashes.inbounds.map((item) => item.tag),
+                ),
+            );
+        } catch (error) {
+            this.isXrayOnline = false;
+            await this.mitaService.stop().catch(() => undefined);
+            throw error;
+        }
+    }
+
     public async stopXray(args: {
         withPluginCleanup?: boolean;
         withOnlineCheck?: boolean;
@@ -297,6 +318,7 @@ export class XrayService implements OnApplicationBootstrap {
                 await this.commandBus.execute(new ResetPluginsCommand());
             }
 
+            await this.mitaService.stop();
             if (withOnlineCheck && !this.isXrayOnline) {
                 return ok(new StopXrayResponseModel(true));
             }

@@ -1,6 +1,6 @@
 services:
   remnanode:
-    image: remnawave/node:latest
+    image: ${AEXVA_NODE_IMAGE:?Set AEXVA_NODE_IMAGE to a verified AEXVA SHA tag or digest}
     container_name: remnanode
     hostname: remnanode
     network_mode: host
