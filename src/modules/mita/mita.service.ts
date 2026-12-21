@@ -107,6 +107,10 @@ export class MitaService implements OnModuleInit {
         }
     }
 
+    public isReady(): boolean {
+        return !this.isEnabled() || this.synchronized;
+    }
+
     public async stop(): Promise<void> {
         if (!this.isEnabled()) return;
         await this.configMutex.acquire();

@@ -40,6 +40,7 @@ jobs:
         run: git diff --name-only origin/main...HEAD -- '*.ts' '*.tsx' '*.json' | xargs -r npx oxfmt --check
 
   docker:
+    needs: checks
     name: Build and smoke-test Node image
     runs-on: ubuntu-latest
     permissions:

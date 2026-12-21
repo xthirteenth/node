@@ -341,7 +341,7 @@ export class XrayService implements OnApplicationBootstrap {
             return ok(
                 new GetNodeHealthCheckResponseModel(
                     true,
-                    this.isXrayOnline,
+                    this.isXrayOnline && this.mitaService.isReady(),
                     this.xrayVersion,
                     this.nodeVersion,
                 ),
