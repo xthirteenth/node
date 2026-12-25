@@ -32,9 +32,13 @@ jobs:
       - name: Compile pinned sing-box with user statistics
         run: |
           git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+          python3 engine/naive/apply-persistence.py "$RUNNER_TEMP/sing-box"
           cd "$RUNNER_TEMP/sing-box"
+          gofmt -w experimental/v2rayapi/{stats,server,aexva_stats_persistence_linux}.go
           test "$(git rev-parse HEAD)" = 78b2e12fbdd85e6ec956647d6f79cf0bba85c6ba
           CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
           "$RUNNER_TEMP/sing-box-bin" version
       - name: Verify isolated TLS, authentication, bytes, statistics and revocation
         run: SING_BOX_BINARY="$RUNNER_TEMP/sing-box-bin" node --test test/naive-engine.test.mjs
+      - name: Verify durable counters across graceful and forced restart
+        run: AEXVA_TEST_PERSISTENCE=1 SING_BOX_BINARY="$RUNNER_TEMP/sing-box-bin" node --test test/naive-engine.test.mjs

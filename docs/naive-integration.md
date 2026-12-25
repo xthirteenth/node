@@ -25,6 +25,30 @@ SING_BOX_BINARY=/absolute/path/to/sing-box node --test test/naive-engine.test.mj
 The latter deliberately skips without the binary. Never run this fixture against
 live credentials, live nodes or an existing proxy listener.
 
+## Phase 2: cumulative checkpoint (experimental)
+
+The pinned Linux engine is patched in CI using `engine/naive/apply-persistence.py`.
+With `AEXVA_STATS_STATE_FILE=/private/persistent/path/stats.json` set on the
+**run** process, counters are restored across process replacement. The parent
+directory must have private permissions and later must be mounted as a
+persistent node volume. No separate MySQL server is needed. The central
+PostgreSQL database remains the subscription/billing authority.
+
+- Atomic replace + file and directory fsync; a single-writer file lock;
+  fail startup on malformed state or unavailable storage.
+- Checkpoint once per second while counters change and on orderly engine close.
+  Missing file means an intentionally fresh state; persistent volume must not
+  be deleted by deployment.
+- Keep counters cumulative. Reset RPCs are rejected; consumer must persist
+  acknowledged baselines and deal with monotonically growing totals.
+- An abrupt power loss/SIGKILL can still lose traffic since the last durable
+  checkpoint (normally around one second, **not** a hard bound under I/O
+  stalls); late in-flight increments during shutdown also need stress testing.
+  A database alone cannot make network writes and accounting atomic.
+- CI tests normal auth/traffic, disabled reset, retained counters after
+  revocation/restart, and restoration after SIGKILL once checkpointed.
+  This is not yet strict crash-proof quota billing.
+
 ## Blocking work before enabling Naive on AEXVA
 
 1. **User lifecycle and accounting:** sing-box V2Ray API counters are in memory

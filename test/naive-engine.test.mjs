@@ -58,7 +58,7 @@ function decodeStats(data) {
     });
 }
 
-async function queryStats(port) {
+async function queryStats(port, reset = false) {
     const client = h2Connect(`http://127.0.0.1:${port}`);
     client.on('error', () => {});
     try {
@@ -74,7 +74,7 @@ async function queryStats(port) {
         req.on('response', headers => { status ??= headers['grpc-status']; });
         req.on('data', chunk => chunks.push(chunk));
         req.setTimeout(3000, () => req.destroy(new Error('Stats timeout')));
-        req.end(Buffer.alloc(5)); // Empty QueryStatsRequest: do not reset.
+        req.end(reset ? Buffer.from([0, 0, 0, 0, 2, 16, 1]) : Buffer.alloc(5));
         await once(req, 'end');
         assert.equal(status, '0', 'stats RPC must succeed');
         return parseNaiveUserStats(decodeStats(Buffer.concat(chunks)));
@@ -146,10 +146,12 @@ test('real Naive TLS/H2 auth, echo traffic, user statistics and revocation', {
         socket.pipe(socket);
     });
     let proc;
-    async function stop() {
-        if (!proc || proc.exitCode !== null) return;
+    const persistent = process.env.AEXVA_TEST_PERSISTENCE === '1';
+    const statePath = join(dir, 'stats.json');
+    async function stop(signal = 'SIGTERM') {
+        if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
         const closed = once(proc, 'exit');
-        proc.kill();
+        proc.kill(signal);
         await closed;
     }
     try {
@@ -169,7 +171,10 @@ test('real Naive TLS/H2 auth, echo traffic, user statistics and revocation', {
             const path = join(dir, 'config.json');
             await writeFile(path, JSON.stringify(buildNaiveLabConfig(settings, users)), { mode: 0o600 });
             execFileSync(process.env.SING_BOX_BINARY, ['check', '-c', path], { stdio: 'inherit' });
-            proc = spawn(process.env.SING_BOX_BINARY, ['run', '-c', path], { stdio: 'inherit' });
+            proc = spawn(process.env.SING_BOX_BINARY, ['run', '-c', path], {
+                stdio: 'inherit',
+                env: { ...process.env, ...(persistent ? { AEXVA_STATS_STATE_FILE: statePath } : {}) },
+            });
             await waitReady(settings.listenPort, proc);
         }
         await start([first, second]);
@@ -184,6 +189,31 @@ test('real Naive TLS/H2 auth, echo traffic, user statistics and revocation', {
         await start([second]);
         assert.equal((await connectTunnel(settings.listenPort, settings.targetPort, ca, first.username, first.password)).status, 407);
         assert.equal((await connectTunnel(settings.listenPort, settings.targetPort, ca, second.username, second.password, payload)).status, 200);
+        if (persistent) {
+            const restored = await queryStats(settings.statsPort);
+            await assert.rejects(queryStats(settings.statsPort, true), /stats RPC must succeed/);
+            assert.deepEqual(await queryStats(settings.statsPort), restored, 'reset request must not destroy counters');
+            const firstAfter = restored.find(x => x.username === first.username);
+            assert.deepEqual(firstAfter, stat, 'revocation must not erase the old counters');
+            const secondAfter = restored.find(x => x.username === second.username);
+            assert.ok(secondAfter && secondAfter.uplink >= payload.length && secondAfter.downlink >= payload.length);
+            // Wait for a durable checkpoint before deliberately killing the isolated engine.
+            let checkpointed = false;
+            for (let i = 0; i < 50; i++) {
+                const state = JSON.parse(await readFile(statePath, 'utf8'));
+                if (state.counters['user>>>43>>>traffic>>>uplink'] >= payload.length &&
+                    state.counters['user>>>43>>>traffic>>>downlink'] >= payload.length) {
+                    checkpointed = true;
+                    break;
+                }
+                await delay(100);
+            }
+            assert.ok(checkpointed, 'periodic checkpoint must include second user');
+            await stop('SIGKILL');
+            await start([second]);
+            assert.deepEqual(await queryStats(settings.statsPort), restored);
+            assert.equal((await connectTunnel(settings.listenPort, settings.targetPort, ca, first.username, first.password)).status, 407);
+        }
     } finally {
         await stop();
         for (const socket of sockets) socket.destroy();
