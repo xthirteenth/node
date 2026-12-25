@@ -1,0 +1,40 @@
+name: AEXVA Naive engine lab
+
+on:
+  push:
+    branches: [aexva/naive-integration]
+  pull_request:
+    branches: [aexva/naive-integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: naive-lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.0'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Test configuration and accounting parser
+        run: node --test test/naive-config.test.mjs
+      - name: Compile pinned sing-box with user statistics
+        run: |
+          git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
+          cd "$RUNNER_TEMP/sing-box"
+          test "$(git rev-parse HEAD)" = 78b2e12fbdd85e6ec956647d6f79cf0bba85c6ba
+          CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
+          "$RUNNER_TEMP/sing-box-bin" version
+      - name: Verify isolated TLS, authentication, bytes, statistics and revocation
+        run: SING_BOX_BINARY="$RUNNER_TEMP/sing-box-bin" node --test test/naive-engine.test.mjs
