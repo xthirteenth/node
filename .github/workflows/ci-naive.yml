@@ -28,7 +28,7 @@ jobs:
           go-version: '1.25.x'
           cache: false
       - name: Test configuration and accounting parser
-        run: node --test test/naive-config.test.mjs
+        run: node --test test/naive-config.test.mjs test/naive-accounting.test.mjs
       - name: Compile pinned sing-box with user statistics
         run: |
           git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"

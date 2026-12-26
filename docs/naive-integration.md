@@ -53,6 +53,16 @@ PostgreSQL database remains the subscription/billing authority.
   revocation/restart, and immediate restoration after SIGKILL following the statistics RPC.
   This is not yet strict crash-proof quota billing.
 
+## Phase 3: cumulative billing contract (not wired)
+
+`calculateNaiveUsage` validates decimal-string int64 totals, rejects lost or
+regressed counters, and computes exact per-user increments. Replaying a sample
+against its committed baseline is a no-op. Retired users remain in the counter
+snapshot. The panel must acquire a per-node transaction lock and commit the
+next baseline and usage increments together in PostgreSQL. Do **not** feed
+Naive cumulative counters into the existing reset-style user stats endpoint:
+that workflow acknowledges before the downstream accounting transaction.
+
 ## Blocking work before enabling Naive on AEXVA
 
 1. **User lifecycle and accounting:** sing-box V2Ray API counters are in memory
