@@ -340,3 +340,264 @@ test(
         }
     },
 );
+
+test(
+    'dynamic Naive: one engine, live stream revocation, unaffected account and cumulative usage',
+    {
+        skip: process.env.AEXVA_TEST_PERSISTENCE !== '1' || !process.env.SING_BOX_BINARY,
+        timeout: 30000,
+    },
+    async () => {
+        const { request } = await import('node:http');
+        const dir = await mkdtemp(join(tmpdir(), 'aexva-dynamic-'));
+        const controlPath = join(dir, 'control.sock');
+        const sockets = new Set();
+        const echo = createServer((s) => {
+            sockets.add(s);
+            s.on('error', () => {});
+            s.on('close', () => sockets.delete(s));
+            s.pipe(s);
+        });
+        let proc, client;
+        const accounts = [
+            { username: '51', password: 'fixture-one' },
+            { username: '52', password: 'fixture-two' },
+            { username: '53', password: 'fixture-three' },
+        ];
+        async function control(method, users) {
+            return new Promise((resolve, reject) => {
+                const body = users === undefined ? undefined : JSON.stringify(users);
+                const req = request(
+                    {
+                        socketPath: controlPath,
+                        path: '/users',
+                        method,
+                        headers:
+                            body === undefined
+                                ? {}
+                                : {
+                                      'content-type': 'application/json',
+                                      'content-length': Buffer.byteLength(body),
+                                  },
+                    },
+                    (res) => {
+                        let data = '';
+                        res.on('data', (x) => (data += x));
+                        res.on('end', () =>
+                            resolve({
+                                status: res.statusCode,
+                                data: data ? JSON.parse(data) : null,
+                            }),
+                        );
+                    },
+                );
+                req.setTimeout(3000, () => req.destroy(new Error('control timeout')));
+                req.on('error', reject);
+                req.end(body);
+            });
+        }
+        function open(account) {
+            const stream = client.request(
+                {
+                    ':method': 'CONNECT',
+                    ':authority': `127.0.0.1:${echo.address().port}`,
+                    padding: 'dynamic-fixture',
+                    'proxy-authorization':
+                        'Basic ' +
+                        Buffer.from(account.username + ':' + account.password).toString('base64'),
+                },
+                { endStream: false },
+            );
+            stream.on('error', () => {});
+            stream.setTimeout(5000, () => stream.destroy());
+            return stream;
+        }
+        async function exchange(stream, text) {
+            const payload = Buffer.from(text);
+            const frame = Buffer.alloc(3 + payload.length);
+            frame.writeUInt16BE(payload.length);
+            payload.copy(frame, 3);
+            const response = new Promise((resolve, reject) => {
+                let buf = Buffer.alloc(0);
+                const timer = setTimeout(() => {
+                    stream.off('data', read);
+                    reject(new Error('live echo timeout'));
+                }, 2500);
+                function read(chunk) {
+                    buf = Buffer.concat([buf, chunk]);
+                    if (buf.length >= 3 && buf.length >= 3 + buf.readUInt16BE(0) + buf[2]) {
+                        clearTimeout(timer);
+                        stream.off('data', read);
+                        resolve(buf.subarray(3, 3 + buf.readUInt16BE(0)));
+                    }
+                }
+                stream.on('data', read);
+            });
+            stream.write(frame);
+            assert.deepEqual(await response, payload);
+        }
+        try {
+            echo.listen(0, '127.0.0.1');
+            await once(echo, 'listening');
+            const settings = {
+                listenPort: 18448,
+                statsPort: 18449,
+                targetPort: echo.address().port,
+                certificatePath: join(dir, 'cert.pem'),
+                keyPath: join(dir, 'key.pem'),
+            };
+            execFileSync(
+                'openssl',
+                [
+                    'req',
+                    '-x509',
+                    '-newkey',
+                    'rsa:2048',
+                    '-nodes',
+                    '-days',
+                    '1',
+                    '-subj',
+                    '/CN=localhost',
+                    '-addext',
+                    'subjectAltName=DNS:localhost',
+                    '-keyout',
+                    settings.keyPath,
+                    '-out',
+                    settings.certificatePath,
+                ],
+                { stdio: 'ignore' },
+            );
+            const ca = await readFile(settings.certificatePath);
+            const path = join(dir, 'config.json');
+            await writeFile(path, JSON.stringify(buildNaiveLabConfig(settings, [], true)), {
+                mode: 0o600,
+            });
+            const env = {
+                ...process.env,
+                AEXVA_STATS_STATE_FILE: join(dir, 'stats.json'),
+                AEXVA_NAIVE_CONTROL_SOCKET: controlPath,
+            };
+            execFileSync(process.env.SING_BOX_BINARY, ['check', '-c', path], {
+                env,
+                stdio: 'inherit',
+            });
+            proc = spawn(process.env.SING_BOX_BINARY, ['run', '-c', path], {
+                env,
+                stdio: 'inherit',
+            });
+            await waitReady(settings.listenPort, proc);
+            assert.equal(
+                (
+                    await connectTunnel(
+                        settings.listenPort,
+                        settings.targetPort,
+                        ca,
+                        accounts[0].username,
+                        accounts[0].password,
+                    )
+                ).status,
+                407,
+            );
+            assert.equal((await control('PUT', accounts.slice(0, 2))).status, 204);
+            client = h2Connect(`https://127.0.0.1:${settings.listenPort}`, {
+                ca,
+                servername: 'localhost',
+            });
+            client.on('error', () => {});
+            const a = open(accounts[0]),
+                b = open(accounts[1]);
+            const [aHeaders, bHeaders] = await Promise.all([
+                once(a, 'response'),
+                once(b, 'response'),
+            ]);
+            assert.equal(aHeaders[0][':status'], 200);
+            assert.equal(bHeaders[0][':status'], 200);
+            await exchange(a, 'a-first');
+            await exchange(b, 'b-first');
+            assert.deepEqual((await control('GET')).data.active, ['51', '52']);
+            // A bad snapshot must not affect existing authorization.
+            const invalid = await new Promise((resolve, reject) => {
+                const q = request(
+                    { socketPath: controlPath, path: '/users', method: 'PUT' },
+                    (r) => {
+                        r.resume();
+                        r.on('end', () => resolve(r.statusCode));
+                    },
+                );
+                q.on('error', reject);
+                q.end(JSON.stringify([accounts[0], accounts[0]]));
+            });
+            assert.equal(invalid, 400);
+            await exchange(b, 'b-still-open');
+            const closed = new Promise((resolve) => a.once('close', resolve));
+            assert.equal((await control('PUT', accounts.slice(1))).status, 204);
+            await Promise.race([
+                closed,
+                delay(2500).then(() => {
+                    throw new Error('revoked stream stayed open');
+                }),
+            ]);
+            assert.equal(
+                (
+                    await connectTunnel(
+                        settings.listenPort,
+                        settings.targetPort,
+                        ca,
+                        accounts[0].username,
+                        accounts[0].password,
+                    )
+                ).status,
+                407,
+            );
+            await exchange(b, 'b-after-revoke');
+            const c = open(accounts[2]);
+            assert.equal((await once(c, 'response'))[0][':status'], 200);
+            await exchange(c, 'c-new');
+            assert.deepEqual((await control('GET')).data.active, ['52', '53']);
+            const stats = await queryStats(settings.statsPort);
+            for (const user of accounts) {
+                const stat = stats.find((x) => x.username === user.username);
+                assert.ok(stat?.uplink > 0 && stat?.downlink > 0);
+            }
+            const bClosed = new Promise((resolve) => b.once('close', resolve));
+            const cClosed = new Promise((resolve) => c.once('close', resolve));
+            assert.equal((await control('PUT', [])).status, 204);
+            await Promise.race([
+                Promise.all([bClosed, cClosed]),
+                delay(2500).then(() => {
+                    throw new Error('empty revoke stayed open');
+                }),
+            ]);
+            assert.deepEqual((await control('GET')).data.active, []);
+            assert.equal(proc.exitCode, null);
+            assert.equal((await control('PUT', [accounts[0]])).status, 204);
+            assert.equal(
+                (
+                    await connectTunnel(
+                        settings.listenPort,
+                        settings.targetPort,
+                        ca,
+                        accounts[0].username,
+                        accounts[0].password,
+                        Buffer.from('restore'),
+                    )
+                ).status,
+                200,
+            );
+            assert.ok(
+                (await queryStats(settings.statsPort)).find((x) => x.username === '51').uplink >
+                    stats.find((x) => x.username === '51').uplink,
+            );
+        } finally {
+            client?.destroy();
+            if (proc && proc.exitCode === null && proc.signalCode === null) {
+                const exited = once(proc, 'exit');
+                proc.kill('SIGTERM');
+                await exited;
+            }
+            for (const s of sockets) s.destroy();
+            echo.close();
+            await rm(dir, { recursive: true, force: true });
+        }
+    },
+);

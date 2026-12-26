@@ -74,7 +74,12 @@ export class StatsController {
 
     @Get('naive-cumulative-stats')
     public async getNaiveStats() {
-        return { response: { users: await this.naiveService.getCumulativeUsers() } };
+        return {
+            response: {
+                users: await this.naiveService.getCumulativeUsers(),
+                activeUsers: await this.naiveService.getActiveUsers(),
+            },
+        };
     }
 
     @Post(STATS_ROUTES.GET_USERS_STATS)

@@ -15,7 +15,11 @@ export interface NaiveLabSettings {
  * An isolated engine verification profile, deliberately NOT a deployable node profile.
  * The only reachable destination is the loopback smoke-test echo server.
  */
-export function buildNaiveLabConfig(settings: NaiveLabSettings, users: NaiveUser[]) {
+export function buildNaiveLabConfig(
+    settings: NaiveLabSettings,
+    users: NaiveUser[],
+    dynamic = false,
+) {
     const ports = [settings.listenPort, settings.statsPort, settings.targetPort];
     if (
         ports.some((port) => !Number.isInteger(port) || port < 1024 || port > 65535) ||
@@ -39,7 +43,8 @@ export function buildNaiveLabConfig(settings: NaiveLabSettings, users: NaiveUser
     }
 
     // No implicit unauthenticated listener, even if a future engine accepts empty users.
-    if (unique.size === 0) return null;
+    if (unique.size === 0 && !dynamic) return null;
+    if (dynamic && unique.size) throw new Error('Dynamic Naive starts without static users');
     const accounts = Array.from(unique, ([username, password]) => ({ username, password })).sort(
         (a, b) => a.username.localeCompare(b.username),
     );
@@ -113,6 +118,7 @@ export function parseNaiveUserStats(stats: NaiveStat[]) {
 export function buildNaiveNodeConfig(
     settings: Omit<NaiveLabSettings, 'targetPort'>,
     users: NaiveUser[],
+    dynamic = false,
 ) {
     const fixture = buildNaiveLabConfig(
         {
@@ -122,6 +128,7 @@ export function buildNaiveNodeConfig(
             )!,
         },
         users,
+        dynamic,
     );
     if (!fixture) return null;
     return {

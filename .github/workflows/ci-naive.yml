@@ -39,7 +39,7 @@ jobs:
           git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.git "$RUNNER_TEMP/sing-box"
           python3 engine/naive/apply-persistence.py "$RUNNER_TEMP/sing-box"
           cd "$RUNNER_TEMP/sing-box"
-          gofmt -w experimental/v2rayapi/{stats,server,aexva_stats_persistence_linux}.go
+          gofmt -w experimental/v2rayapi/{stats,server,aexva_stats_persistence_linux}.go protocol/naive/{inbound,aexva_dynamic_users_linux}.go
           test "$(git rev-parse HEAD)" = 78b2e12fbdd85e6ec956647d6f79cf0bba85c6ba
           CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api -o "$RUNNER_TEMP/sing-box-bin" ./cmd/sing-box
           "$RUNNER_TEMP/sing-box-bin" version

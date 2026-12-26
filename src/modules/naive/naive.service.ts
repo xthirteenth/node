@@ -4,7 +4,8 @@ import { getSemaphore } from '@henrygd/semaphore';
 import { ChildProcess, execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -29,6 +30,9 @@ export class NaiveService implements OnApplicationShutdown {
     private binding: Binding | null = null;
     private child: ChildProcess | null = null;
     private digest = '';
+    private get controlPath() {
+        return join(this.stateDir, 'control.sock');
+    }
     private synchronized = false;
 
     constructor(private readonly config: TypedConfigService) {}
@@ -39,7 +43,7 @@ export class NaiveService implements OnApplicationShutdown {
     public isReady(): boolean {
         return (
             !this.config.get('NAIVE_ENABLED') ||
-            (this.synchronized && (!this.users.size || this.child !== null))
+            (this.synchronized && (!this.binding || this.child !== null))
         );
     }
 
@@ -68,7 +72,7 @@ export class NaiveService implements OnApplicationShutdown {
     }
 
     /** Each touched user is either explicitly granted or revoked. Apply the full
-     * change in a single engine replacement, including existing sessions. */
+     * change atomically; only revoked or changed accounts lose active streams. */
     public async reconcile(users: NaiveUser[], revoke: string[]): Promise<void> {
         if (!this.config.get('NAIVE_ENABLED') || !this.binding) return;
         await this.lock.acquire();
@@ -89,7 +93,7 @@ export class NaiveService implements OnApplicationShutdown {
 
     private async replace(next: Map<string, string>): Promise<void> {
         const binding = this.binding;
-        if (!binding || !next.size) {
+        if (!binding) {
             await this.stopChild();
             this.users = next;
             this.digest = '';
@@ -103,24 +107,41 @@ export class NaiveService implements OnApplicationShutdown {
                 certificatePath: this.config.get('NAIVE_CERT_PATH'),
                 keyPath: this.config.get('NAIVE_KEY_PATH'),
             },
-            Array.from(next, ([username, password]) => ({ username, password })),
+            [],
+            true,
         );
         const json = JSON.stringify(config);
         const digest = createHash('sha256').update(json).digest('hex');
-        if (this.child && this.digest === digest) return;
+        if (this.child && this.digest === digest) {
+            await this.control(
+                'PUT',
+                Array.from(next, ([username, password]) => ({ username, password })),
+            );
+            this.users = next;
+            this.synchronized = true;
+            return;
+        }
         await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
         const path = join(this.stateDir, 'config.json');
         await writeFile(path, json, { mode: 0o600 });
         try {
-            await run(this.binary, ['check', '-c', path], { timeout: 10000 });
+            await run(this.binary, ['check', '-c', path], {
+                timeout: 10000,
+                env: { ...process.env, AEXVA_NAIVE_CONTROL_SOCKET: this.controlPath },
+            });
         } catch {
             throw new Error('Naive configuration check failed');
         }
-        // Stop old sessions before accepting the new authorization snapshot.
+        // Only a listener configuration change requires engine replacement.
         await this.stopChild();
+        await rm(this.controlPath, { force: true });
         const child = spawn(this.binary, ['run', '-c', path], {
             stdio: 'ignore',
-            env: { ...process.env, AEXVA_STATS_STATE_FILE: join(this.stateDir, 'stats.json') },
+            env: {
+                ...process.env,
+                AEXVA_STATS_STATE_FILE: join(this.stateDir, 'stats.json'),
+                AEXVA_NAIVE_CONTROL_SOCKET: this.controlPath,
+            },
         });
         this.child = child;
         child.once('error', () => {
@@ -141,6 +162,10 @@ export class NaiveService implements OnApplicationShutdown {
             socket.setTimeout(300, () => socket.destroy(new Error('timeout')));
             try {
                 await once(socket, 'connect');
+                await this.control(
+                    'PUT',
+                    Array.from(next, ([username, password]) => ({ username, password })),
+                );
                 this.users = next;
                 this.digest = digest;
                 this.synchronized = true;
@@ -152,6 +177,68 @@ export class NaiveService implements OnApplicationShutdown {
             }
         }
         throw new Error('Naive engine readiness timeout');
+    }
+
+    private async control(method: 'GET' | 'PUT', users?: NaiveUser[]): Promise<string[]> {
+        return new Promise((resolve, reject) => {
+            const body = users === undefined ? undefined : JSON.stringify(users);
+            const req = request(
+                {
+                    socketPath: this.controlPath,
+                    path: '/users',
+                    method,
+                    headers:
+                        body === undefined
+                            ? {}
+                            : {
+                                  'Content-Type': 'application/json',
+                                  'Content-Length': Buffer.byteLength(body),
+                              },
+                },
+                (res) => {
+                    let data = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (chunk) => {
+                        data += chunk;
+                        if (data.length > 2_000_000)
+                            res.destroy(new Error('Naive control response too large'));
+                    });
+                    res.on('error', reject);
+                    res.on('end', () => {
+                        if (method === 'PUT' && res.statusCode === 204) {
+                            resolve([]);
+                            return;
+                        }
+                        if (method === 'GET' && res.statusCode === 200) {
+                            try {
+                                const active = JSON.parse(data).active;
+                                if (
+                                    !Array.isArray(active) ||
+                                    active.some(
+                                        (x) => typeof x !== 'string' || !/^[1-9]\d{0,18}$/.test(x),
+                                    )
+                                )
+                                    throw new Error('Invalid active users');
+                                resolve(active);
+                                return;
+                            } catch (error) {
+                                reject(error);
+                                return;
+                            }
+                        }
+                        reject(new Error('Naive control request failed'));
+                    });
+                },
+            );
+            req.setTimeout(15000, () => req.destroy(new Error('Naive control timeout')));
+            req.on('error', reject);
+            req.end(body);
+        });
+    }
+
+    public async getActiveUsers(): Promise<string[]> {
+        if (!this.config.get('NAIVE_ENABLED') || !this.child) return [];
+        return this.control('GET');
     }
 
     private async stopChild(): Promise<void> {

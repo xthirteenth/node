@@ -88,3 +88,48 @@ replace_once(server, """return common.Close(
     }
     return err""")
 shutil.copyfile(Path(__file__).with_name("aexva_stats_persistence_linux.go"), base / "aexva_stats_persistence_linux.go")
+
+# Opt-in dynamic authorization; ordinary upstream Naive behavior remains unchanged.
+naive = root / 'protocol' / 'naive' / 'inbound.go'
+replace_once(naive, '"net/http"', '"net/http"\n\t"os"')
+replace_once(naive, 'authenticator    *auth.Authenticator', 'authenticator    *auth.Authenticator\n\taexva *aexvaAuthority')
+replace_once(naive, 'if len(options.Users) == 0 {', '''if path := os.Getenv("AEXVA_NAIVE_CONTROL_SOCKET"); path != "" {
+        if len(inbound.network) != 1 || inbound.network[0] != N.NetworkTCP || len(options.Users) != 0 {
+            return nil, E.New("dynamic Naive requires TCP and empty static users")
+        }
+        inbound.aexva = newAexvaAuthority()
+    }
+    if len(options.Users) == 0 && inbound.aexva == nil {''')
+replace_once(naive, 'if common.Contains(n.network, N.NetworkTCP) {', '''if n.aexva != nil {
+        if err := n.aexva.start(os.Getenv("AEXVA_NAIVE_CONTROL_SOCKET")); err != nil {return err}
+    }
+    if common.Contains(n.network, N.NetworkTCP) {''')
+replace_once(naive, 'func (n *Inbound) Close() error {\n\treturn common.Close(', '''func (n *Inbound) Close() error {
+    if n.aexva != nil { _ = n.aexva.close() }
+    return common.Close(''')
+replace_once(naive, '''if authOk {
+		authOk = n.authenticator.Verify(userName, password)
+	}''', '''var session *aexvaSession
+    if n.aexva != nil {
+        if request.ProtoMajor != 2 {rejectHTTP(writer,http.StatusBadRequest);return}
+        dynamicCtx, cancel := context.WithCancel(ctx)
+        defer cancel()
+        ctx = dynamicCtx
+        if authOk { session, authOk = n.aexva.admit(userName,password,aexvaInterrupt(cancel,writer,request)) }
+        if session != nil {defer n.aexva.release(session)}
+    } else if authOk {authOk = n.authenticator.Verify(userName,password)}''')
+replace_once(naive, '''n.newConnection(ctx, true, &naiveH2Conn{
+			reader:        request.Body,
+			writer:        writer,
+			flusher:       writer.(http.Flusher),
+			remoteAddress: source,
+		}, userName, source, destination)''', '''var conn net.Conn = &naiveH2Conn{reader:request.Body,writer:writer,flusher:writer.(http.Flusher),remoteAddress:source}
+        if session != nil { conn = &aexvaAuthorizedConn{Conn:conn,session:session} }
+        n.newConnection(ctx,true,conn,userName,source,destination)''')
+shutil.copyfile(Path(__file__).with_name('aexva_dynamic_users_linux.go'), naive.with_name('aexva_dynamic_users_linux.go'))
+# Dynamic Naive users are authenticated by the private authority. Count each
+# authenticated user, including ones added after startup, only in persistent mode.
+text = stats.read_text()
+old = 'countUser := user != "" && s.users[user]'
+if text.count(old) != 2: raise SystemExit('Unexpected dynamic-user stats shape')
+stats.write_text(text.replace(old, 'countUser := user != "" && (s.users[user] || (s.persistence != nil && metadata.InboundType == "naive"))'))
