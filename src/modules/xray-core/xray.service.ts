@@ -188,13 +188,23 @@ export class XrayService implements OnApplicationBootstrap {
 
             const tblockerState = await this.queryBus.execute(new GetTorrentBlockerStateQuery());
 
+            const inbounds = body.xrayConfig.inbounds;
             const fullConfig = generateApiConfig({
-                config: body.xrayConfig,
+                config: {
+                    ...body.xrayConfig,
+                    inbounds: Array.isArray(inbounds)
+                        ? inbounds.filter((i) => i.protocol !== 'mieru')
+                        : [],
+                },
                 torrentBlockerState: tblockerState,
                 internal: this.internal,
             });
 
-            await this.internalService.extractUsersFromConfig(body.internals.hashes, fullConfig);
+            await this.internalService.extractUsersFromConfig(body.internals.hashes, {
+                ...fullConfig,
+                inbounds,
+            });
+            this.internalService.setXrayConfig(fullConfig);
 
             await this.coreLoaderService.prepare(fullConfig.geodata);
             await this.geodataService.prepare(fullConfig.geodata);
@@ -295,11 +305,26 @@ export class XrayService implements OnApplicationBootstrap {
     private async syncMieruUsers(body: StartXrayCommand.Request): Promise<void> {
         if (!this.configService.get('MIERU_ENABLED')) return;
         try {
+            const all = body.xrayConfig.inbounds;
+            const entries = Array.isArray(all) ? all.filter((i) => i.protocol === 'mieru') : [];
+            const entry = entries[0];
+            if (
+                entries.length > 1 ||
+                (entry &&
+                    (!entry.tag ||
+                        !Number.isInteger(entry.port) ||
+                        entry.port < 1 ||
+                        entry.port > 65535 ||
+                        !['TCP', 'UDP'].includes(entry.settings?.transport)))
+            ) {
+                throw new Error('Invalid Mieru profile');
+            }
+            const binding = entry
+                ? { tag: entry.tag, port: entry.port, protocol: entry.settings.transport }
+                : null;
             await this.mitaService.syncUsers(
-                extractMieruUsers(
-                    body.xrayConfig,
-                    body.internals.hashes.inbounds.map((item) => item.tag),
-                ),
+                extractMieruUsers({ inbounds: entries }, binding ? [binding.tag] : []),
+                binding,
             );
         } catch (error) {
             this.isXrayOnline = false;

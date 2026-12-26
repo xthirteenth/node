@@ -72,7 +72,8 @@ export class HandlerService implements OnModuleInit {
             for (const tag of this.internalService.getXtlsConfigInbounds()) {
                 this.logger.debug(`Removing user: ${userId} from tag: ${tag}`);
 
-                await this.xtlsApi.handler.removeUser(tag, userId);
+                if (!this.mitaService.isMieruTag(tag))
+                    await this.xtlsApi.handler.removeUser(tag, userId);
 
                 if (hashData.prevVlessUuid) {
                     await this.internalService.removeUserFromInbound(tag, hashData.prevVlessUuid);
@@ -85,9 +86,18 @@ export class HandlerService implements OnModuleInit {
                 this.eventBus.publish(new DropConnectionsEvent(userIps));
             }
 
+            if (requestData.some((i) => this.mitaService.isMieruTag(i.tag))) {
+                await this.mitaService.addUser(userId, hashData.vlessUuid);
+            } else {
+                await this.mitaService.removeUsers([userId]);
+            }
             for (const item of requestData) {
                 let tempRes = null;
 
+                if (this.mitaService.isMieruTag(item.tag)) {
+                    await this.internalService.addUserToInbound(item.tag, hashData.vlessUuid);
+                    continue;
+                }
                 this.logger.debug(`Adding user: ${item.username} with type: ${item.type}`);
 
                 switch (item.type) {
@@ -175,7 +185,7 @@ export class HandlerService implements OnModuleInit {
                 }
             }
 
-            if (response.every((res) => !res.isOk)) {
+            if (response.length && response.every((res) => !res.isOk)) {
                 this.logger.error('Error adding users: ' + JSON.stringify(response, null, 2));
                 return ok(
                     new AddUserResponseModel(
@@ -184,8 +194,6 @@ export class HandlerService implements OnModuleInit {
                     ),
                 );
             }
-
-            await this.mitaService.addUser(userId, hashData.vlessUuid);
 
             return ok(new AddUserResponseModel(true, null));
         } catch (error) {
@@ -215,6 +223,10 @@ export class HandlerService implements OnModuleInit {
             for (const tag of inboundTags) {
                 this.logger.debug(`Removing user: ${username} from tag: ${tag}`);
 
+                if (this.mitaService.isMieruTag(tag)) {
+                    await this.internalService.removeUserFromInbound(tag, hashData.vlessUuid);
+                    continue;
+                }
                 const tempRes = await this.xtlsApi.handler.removeUser(tag, username);
 
                 await this.internalService.removeUserFromInbound(tag, hashData.vlessUuid);
@@ -224,7 +236,7 @@ export class HandlerService implements OnModuleInit {
             this.eventBus.publish(new DropConnectionsEvent(userIps));
             await this.mitaService.removeUsers([username]);
 
-            if (response.every((res) => !res.isOk)) {
+            if (response.length && response.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(response, null, 2));
                 return ok(
                     new RemoveUserResponseModel(
@@ -260,12 +272,20 @@ export class HandlerService implements OnModuleInit {
 
             for (const user of users) {
                 for (const tag of this.internalService.getXtlsConfigInbounds()) {
-                    await this.xtlsApi.handler.removeUser(tag, user.userData.userId);
+                    if (!this.mitaService.isMieruTag(tag))
+                        await this.xtlsApi.handler.removeUser(tag, user.userData.userId);
 
                     await this.internalService.removeUserFromInbound(tag, user.userData.hashUuid);
                 }
 
                 for (const item of user.inboundData) {
+                    if (this.mitaService.isMieruTag(item.tag)) {
+                        await this.internalService.addUserToInbound(
+                            item.tag,
+                            user.userData.vlessUuid,
+                        );
+                        continue;
+                    }
                     let tempRes = null;
 
                     switch (item.type) {
@@ -349,8 +369,15 @@ export class HandlerService implements OnModuleInit {
                 }
             }
 
+            const authorized = users.filter((u) =>
+                u.inboundData.some((i) => this.mitaService.isMieruTag(i.tag)),
+            );
+            const granted = new Set(authorized.map((u) => u.userData.userId));
+            await this.mitaService.removeUsers(
+                users.map((u) => u.userData.userId).filter((id) => !granted.has(id)),
+            );
             await this.mitaService.addUsers(
-                users.map((user) => ({
+                authorized.map((user) => ({
                     username: user.userData.userId,
                     password: user.userData.vlessUuid,
                 })),
@@ -401,6 +428,10 @@ export class HandlerService implements OnModuleInit {
                 for (const tag of inboundTags) {
                     this.logger.debug(`Removing user: ${userId} from tag: ${tag}`);
 
+                    if (this.mitaService.isMieruTag(tag)) {
+                        await this.internalService.removeUserFromInbound(tag, hashUuid);
+                        continue;
+                    }
                     const tempRes = await this.xtlsApi.handler.removeUser(tag, userId);
 
                     await this.internalService.removeUserFromInbound(tag, hashUuid);
@@ -412,7 +443,7 @@ export class HandlerService implements OnModuleInit {
 
             await this.mitaService.removeUsers(data.users.map((user) => user.userId));
 
-            if (removeUsersResponse.every((res) => !res.isOk)) {
+            if (removeUsersResponse.length && removeUsersResponse.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(removeUsersResponse, null, 2));
                 return ok(
                     new RemoveUserResponseModel(
