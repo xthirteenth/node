@@ -44,6 +44,7 @@ export class MitaService implements OnModuleInit {
         return this.activeTag === tag;
     }
     private readonly statsStatePath = '/var/lib/mita/aexva-stats-baseline.json';
+    private readonly nodeStatsStatePath = '/var/lib/mita/aexva-node-stats-baseline.json';
     private readonly configFilePath =
         process.env.MITA_CONFIG_JSON_FILE ?? '/var/lib/mita/server.json';
     private readonly mitaBinary = '/usr/local/bin/mita';
@@ -218,7 +219,10 @@ export class MitaService implements OnModuleInit {
         }
     }
 
-    public async getUserStats(reset: boolean): Promise<IMitaUserStat[]> {
+    public async getUserStats(
+        reset: boolean,
+        scope: 'user' | 'node' = 'user',
+    ): Promise<IMitaUserStat[]> {
         if (!this.isEnabled()) {
             return [];
         }
@@ -241,7 +245,13 @@ export class MitaService implements OnModuleInit {
                 };
             }
 
-            const previous = await this.readStatsState();
+            const path = scope === 'node' ? this.nodeStatsStatePath : this.statsStatePath;
+            // Avoid a retroactive node-usage charge when enabling the aggregate for
+            // an existing installation. Seed its independent cursor from the user cursor.
+            const previous = await this.readStatsState(
+                path,
+                scope === 'node' ? this.statsStatePath : undefined,
+            );
             const usernames = new Set([...Object.keys(current), ...Object.keys(previous)]);
             const result: IMitaUserStat[] = [];
 
@@ -259,13 +269,29 @@ export class MitaService implements OnModuleInit {
             }
 
             if (reset) {
-                await this.writeStatsState({ ...previous, ...current });
+                await this.writeStatsState({ ...previous, ...current }, path);
             }
 
             return result;
         } finally {
             this.statsMutex.release();
         }
+    }
+
+    public async getNodeStats(
+        reset: boolean,
+    ): Promise<{ tag: string; uplink: number; downlink: number } | null> {
+        const tag = this.activeTag;
+        if (!tag) return null;
+        const users = await this.getUserStats(reset, 'node');
+        return users.reduce(
+            (total, user) => ({
+                tag,
+                uplink: total.uplink + user.uplink,
+                downlink: total.downlink + user.downlink,
+            }),
+            { tag, uplink: 0, downlink: 0 },
+        );
     }
 
     private isEnabled(): boolean {
@@ -339,23 +365,29 @@ export class MitaService implements OnModuleInit {
         });
     }
 
-    private async readStatsState(): Promise<IMitaStatsState> {
+    private async readStatsState(
+        path = this.statsStatePath,
+        fallback?: string,
+    ): Promise<IMitaStatsState> {
         try {
-            const content = await readFile(this.statsStatePath, 'utf8');
+            const content = await readFile(path, 'utf8');
             const parsed = JSON.parse(content) as IMitaStatsState;
             return parsed && typeof parsed === 'object' ? parsed : {};
         } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
-                return {};
+                return fallback ? this.readStatsState(fallback) : {};
             }
             this.logger.error(`Unable to read Mieru traffic baseline: ${String(error)}`);
             throw error;
         }
     }
 
-    private async writeStatsState(state: IMitaStatsState): Promise<void> {
-        const tempPath = `${this.statsStatePath}.tmp`;
+    private async writeStatsState(
+        state: IMitaStatsState,
+        path = this.statsStatePath,
+    ): Promise<void> {
+        const tempPath = `${path}.tmp`;
         await writeFile(tempPath, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
-        await rename(tempPath, this.statsStatePath);
+        await rename(tempPath, path);
     }
 }

@@ -10,6 +10,7 @@ import { ERRORS } from '@libs/contracts/constants';
 
 import { GetTorrentBlockerReportsCountQuery } from '../_plugin/queries/get-torrent-blocker-reports-count';
 import { MitaService } from '../mita/mita.service';
+import { NaiveService } from '../naive/naive.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { IGetUserOnlineStatusRequest } from './interfaces';
 import {
@@ -31,6 +32,7 @@ export class StatsService {
         @InjectXtls() private readonly xtlsSdk: XtlsApi,
         private readonly queryBus: QueryBus,
         private readonly mitaService: MitaService,
+        private readonly naiveService: NaiveService,
     ) {}
     private readonly logger = new Logger(StatsService.name);
 
@@ -38,6 +40,9 @@ export class StatsService {
         body: IGetUserOnlineStatusRequest,
     ): Promise<TResult<GetUserOnlineStatusResponseModel>> {
         try {
+            const naiveOnline = await this.naiveService.getActiveUsers().catch(() => []);
+            if (naiveOnline.includes(body.username))
+                return ok(new GetUserOnlineStatusResponseModel(true));
             const response = await this.xtlsSdk.stats.getUserOnlineStatus(body.username);
 
             if (response.isOk && response.data) {
@@ -247,9 +252,25 @@ export class StatsService {
                 return fail(ERRORS.FAILED_TO_GET_COMBINED_STATS);
             }
 
-            return ok(
-                new GetCombinedStatsResponseModel(inboundsData.inbounds, outboundsData.outbounds),
-            );
+            const mieru = await this.mitaService.getNodeStats(reset).catch((error) => {
+                this.logger.error(`Failed to collect Mieru node stats: ${String(error)}`);
+                return null;
+            });
+            const inbounds = [...inboundsData.inbounds];
+            const outbounds = [...outboundsData.outbounds];
+            if (mieru) {
+                inbounds.push({
+                    inbound: mieru.tag,
+                    uplink: mieru.uplink,
+                    downlink: mieru.downlink,
+                });
+                outbounds.push({
+                    outbound: 'aexva-mieru-direct',
+                    uplink: mieru.uplink,
+                    downlink: mieru.downlink,
+                });
+            }
+            return ok(new GetCombinedStatsResponseModel(inbounds, outbounds));
         } catch (error) {
             this.logger.error(error);
             return fail(ERRORS.FAILED_TO_GET_COMBINED_STATS);
