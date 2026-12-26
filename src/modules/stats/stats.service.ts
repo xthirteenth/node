@@ -40,7 +40,7 @@ export class StatsService {
         body: IGetUserOnlineStatusRequest,
     ): Promise<TResult<GetUserOnlineStatusResponseModel>> {
         try {
-            const naiveOnline = await this.naiveService.getActiveUsers().catch(() => []);
+            const naiveOnline = await this.naiveService.getActiveUsers().catch((): string[] => []);
             if (naiveOnline.includes(body.username))
                 return ok(new GetUserOnlineStatusResponseModel(true));
             const response = await this.xtlsSdk.stats.getUserOnlineStatus(body.username);
