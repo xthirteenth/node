@@ -92,6 +92,15 @@ RUN apk add --no-cache curl tar \
     && rm -f "/tmp/${ARCHIVE}" "/tmp/${ARCHIVE}.sha256.txt" /tmp/mita
 
 
+FROM golang:1.25-bookworm AS naive
+WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.git . \
+    && test "$(git rev-parse HEAD)" = 78b2e12fbdd85e6ec956647d6f79cf0bba85c6ba
+COPY engine/naive /patch
+RUN python3 /patch/apply-persistence.py /src \
+    && CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api -o /usr/local/bin/sing-box ./cmd/sing-box
+
 FROM scratch AS integration-bin
 
 
@@ -115,6 +124,7 @@ COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
 COPY --from=xray /usr/local/share/xray/geoip.dat /usr/local/share/xray/geoip.dat
 COPY --from=xray /usr/local/share/xray/geosite.dat /usr/local/share/xray/geosite.dat
 COPY --from=mita /usr/local/bin/mita /usr/local/bin/mita
+COPY --from=naive /usr/local/bin/sing-box /usr/local/bin/sing-box
 COPY --from=asn /usr/local/share/asn /usr/local/share/asn
 COPY --from=geocheck /usr/local/bin/geocheck /usr/local/bin/geocheck
 

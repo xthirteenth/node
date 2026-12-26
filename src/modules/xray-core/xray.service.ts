@@ -25,6 +25,7 @@ import { GetTorrentBlockerStateQuery } from '../_plugin/queries/get-torrent-bloc
 import { InternalService } from '../internal/internal.service';
 import { extractMieruUsers } from '../mita/extract-mieru-users';
 import { MitaService } from '../mita/mita.service';
+import { NaiveService } from '../naive/naive.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { CoreLoaderService } from './core-loader.service';
 import { GeodataService } from './geodata.service';
@@ -72,6 +73,7 @@ export class XrayService implements OnApplicationBootstrap {
         private readonly queryBus: QueryBus,
         private readonly commandBus: CommandBus,
         private readonly mitaService: MitaService,
+        private readonly naiveService: NaiveService,
     ) {
         this.internal = {
             socketPath: this.configService.getOrThrow('INTERNAL_SOCKET_PATH'),
@@ -168,6 +170,7 @@ export class XrayService implements OnApplicationBootstrap {
 
                 if (!shouldRestart) {
                     await this.syncMieruUsers(body);
+                    await this.syncNaiveUsers(body);
                     return ok(
                         new StartXrayResponseModel(
                             true,
@@ -193,7 +196,7 @@ export class XrayService implements OnApplicationBootstrap {
                 config: {
                     ...body.xrayConfig,
                     inbounds: Array.isArray(inbounds)
-                        ? inbounds.filter((i) => i.protocol !== 'mieru')
+                        ? inbounds.filter((i) => !['mieru', 'naive'].includes(String(i.protocol)))
                         : [],
                 },
                 torrentBlockerState: tblockerState,
@@ -254,6 +257,7 @@ export class XrayService implements OnApplicationBootstrap {
             this.isXrayOnline = true;
 
             await this.syncMieruUsers(body);
+            await this.syncNaiveUsers(body);
             await this.refreshXrayVersion();
 
             this.logger.log(`✔ XRay Core v${this.xrayVersion} is up and running.`);
@@ -333,6 +337,35 @@ export class XrayService implements OnApplicationBootstrap {
         }
     }
 
+    private async syncNaiveUsers(body: StartXrayCommand.Request): Promise<void> {
+        try {
+            const all = body.xrayConfig.inbounds;
+            const entries = Array.isArray(all)
+                ? all.filter((i) => String(i.protocol) === 'naive')
+                : [];
+            const entry = entries[0];
+            if (
+                entries.length > 1 ||
+                (entry &&
+                    (!entry.tag ||
+                        !Number.isInteger(entry.port) ||
+                        entry.port < 1024 ||
+                        entry.port > 65535 ||
+                        entry.port === 18447))
+            )
+                throw new Error('Invalid Naive inbound');
+            const binding = entry ? { tag: entry.tag, port: entry.port } : null;
+            await this.naiveService.syncUsers(
+                extractMieruUsers({ inbounds: entries }, binding ? [binding.tag] : []),
+                binding,
+            );
+        } catch (error) {
+            this.isXrayOnline = false;
+            await this.naiveService.stop();
+            throw error;
+        }
+    }
+
     public async stopXray(args: {
         withPluginCleanup?: boolean;
         withOnlineCheck?: boolean;
@@ -344,6 +377,7 @@ export class XrayService implements OnApplicationBootstrap {
             }
 
             await this.mitaService.stop();
+            await this.naiveService.stop();
             if (withOnlineCheck && !this.isXrayOnline) {
                 return ok(new StopXrayResponseModel(true));
             }
@@ -366,7 +400,7 @@ export class XrayService implements OnApplicationBootstrap {
             return ok(
                 new GetNodeHealthCheckResponseModel(
                     true,
-                    this.isXrayOnline && this.mitaService.isReady(),
+                    this.isXrayOnline && this.mitaService.isReady() && this.naiveService.isReady(),
                     this.xrayVersion,
                     this.nodeVersion,
                 ),

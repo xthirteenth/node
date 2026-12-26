@@ -1,0 +1,217 @@
+import type { NaiveCumulativeUser } from './naive-accounting';
+
+import { getSemaphore } from '@henrygd/semaphore';
+import { ChildProcess, execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { connect } from 'node:net';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+import { Injectable, OnApplicationShutdown } from '@nestjs/common';
+
+import { TypedConfigService } from '@common/config/app-config/typed-config.service';
+
+import { buildNaiveNodeConfig, NaiveUser } from './naive-config';
+
+const run = promisify(execFile);
+type Binding = { tag: string; port: number };
+
+@Injectable()
+export class NaiveService implements OnApplicationShutdown {
+    private readonly lock = getSemaphore();
+    private readonly binary = '/usr/local/bin/sing-box';
+    private readonly stateDir = '/var/lib/naive';
+    private readonly statsPort = 18447;
+    private users = new Map<string, string>();
+    private binding: Binding | null = null;
+    private child: ChildProcess | null = null;
+    private digest = '';
+    private synchronized = false;
+
+    constructor(private readonly config: TypedConfigService) {}
+
+    public isNaiveTag(tag: string): boolean {
+        return this.binding?.tag === tag;
+    }
+    public isReady(): boolean {
+        return (
+            !this.config.get('NAIVE_ENABLED') ||
+            (this.synchronized && (!this.users.size || this.child !== null))
+        );
+    }
+
+    public async syncUsers(users: NaiveUser[], binding: Binding | null): Promise<void> {
+        if (!this.config.get('NAIVE_ENABLED')) {
+            if (binding) throw new Error('Naive inbound requires NAIVE_ENABLED=true on this node');
+            return;
+        }
+        await this.lock.acquire();
+        try {
+            this.binding = binding;
+            const next = new Map<string, string>();
+            for (const user of binding ? users : []) {
+                if (next.has(user.username) && next.get(user.username) !== user.password)
+                    throw new Error('Conflicting Naive account');
+                next.set(user.username, user.password);
+            }
+            await this.replace(next);
+        } catch (error) {
+            this.synchronized = false;
+            await this.stopChild();
+            throw error;
+        } finally {
+            this.lock.release();
+        }
+    }
+
+    /** Each touched user is either explicitly granted or revoked. Apply the full
+     * change in a single engine replacement, including existing sessions. */
+    public async reconcile(users: NaiveUser[], revoke: string[]): Promise<void> {
+        if (!this.config.get('NAIVE_ENABLED') || !this.binding) return;
+        await this.lock.acquire();
+        try {
+            if (!this.synchronized) throw new Error('Naive is waiting for full authorization sync');
+            const next = new Map(this.users);
+            for (const id of revoke) next.delete(id);
+            for (const user of users) next.set(user.username, user.password);
+            await this.replace(next);
+        } catch (error) {
+            this.synchronized = false;
+            await this.stopChild();
+            throw error;
+        } finally {
+            this.lock.release();
+        }
+    }
+
+    private async replace(next: Map<string, string>): Promise<void> {
+        const binding = this.binding;
+        if (!binding || !next.size) {
+            await this.stopChild();
+            this.users = next;
+            this.digest = '';
+            this.synchronized = true;
+            return;
+        }
+        const config = buildNaiveNodeConfig(
+            {
+                listenPort: binding.port,
+                statsPort: this.statsPort,
+                certificatePath: this.config.get('NAIVE_CERT_PATH'),
+                keyPath: this.config.get('NAIVE_KEY_PATH'),
+            },
+            Array.from(next, ([username, password]) => ({ username, password })),
+        );
+        const json = JSON.stringify(config);
+        const digest = createHash('sha256').update(json).digest('hex');
+        if (this.child && this.digest === digest) return;
+        await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+        const path = join(this.stateDir, 'config.json');
+        await writeFile(path, json, { mode: 0o600 });
+        try {
+            await run(this.binary, ['check', '-c', path], { timeout: 10000 });
+        } catch {
+            throw new Error('Naive configuration check failed');
+        }
+        // Stop old sessions before accepting the new authorization snapshot.
+        await this.stopChild();
+        const child = spawn(this.binary, ['run', '-c', path], {
+            stdio: 'ignore',
+            env: { ...process.env, AEXVA_STATS_STATE_FILE: join(this.stateDir, 'stats.json') },
+        });
+        this.child = child;
+        child.once('error', () => {
+            if (this.child === child) {
+                this.child = null;
+                this.synchronized = false;
+            }
+        });
+        child.once('exit', () => {
+            if (this.child === child) {
+                this.child = null;
+                this.synchronized = false;
+            }
+        });
+        for (let i = 0; i < 50; i++) {
+            if (this.child !== child) throw new Error('Naive engine exited before readiness');
+            const socket = connect(this.statsPort, '127.0.0.1');
+            socket.setTimeout(300, () => socket.destroy(new Error('timeout')));
+            try {
+                await once(socket, 'connect');
+                this.users = next;
+                this.digest = digest;
+                this.synchronized = true;
+                return;
+            } catch {
+                await delay(100);
+            } finally {
+                socket.destroy();
+            }
+        }
+        throw new Error('Naive engine readiness timeout');
+    }
+
+    private async stopChild(): Promise<void> {
+        const child = this.child;
+        if (!child) return;
+        this.child = null;
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exit = once(child, 'exit').catch(() => undefined);
+        child.kill('SIGTERM');
+        await Promise.race([exit, delay(5000)]);
+        if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+            await exit;
+        }
+    }
+
+    public async stop(): Promise<void> {
+        await this.lock.acquire();
+        try {
+            this.synchronized = false;
+            await this.stopChild();
+            this.users.clear();
+            this.binding = null;
+        } finally {
+            this.lock.release();
+        }
+    }
+    public async onApplicationShutdown(): Promise<void> {
+        await this.stop();
+    }
+
+    /** Only return atomic durable checkpoints; the stats file has no credentials.
+     * JSON source tokens preserve 64-bit precision, even above MAX_SAFE_INTEGER. */
+    public async getCumulativeUsers(): Promise<NaiveCumulativeUser[]> {
+        if (!this.config.get('NAIVE_ENABLED')) return [];
+        let raw: string;
+        try {
+            raw = await readFile(join(this.stateDir, 'stats.json'), 'utf8');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !this.child) return [];
+            throw error;
+        }
+        const data = JSON.parse(raw, (key, value, context?: { source?: string }) => {
+            if (!key.startsWith('user>>>')) return value;
+            if (typeof value !== 'number' || !context?.source || !/^\d+$/.test(context.source))
+                throw new Error('Invalid Naive checkpoint counter');
+            return context.source;
+        }) as { version: number; counters: Record<string, string> };
+        if (data.version !== 1 || !data.counters || typeof data.counters !== 'object')
+            throw new Error('Invalid Naive checkpoint');
+        const result = new Map<string, NaiveCumulativeUser>();
+        for (const [name, value] of Object.entries(data.counters)) {
+            const match = /^user>>>([1-9]\d*)>>>traffic>>>(uplink|downlink)$/.exec(name);
+            if (!match) continue;
+            const id = match[1];
+            const user = result.get(id) ?? { username: id, uplink: '0', downlink: '0' };
+            if (match[2] === 'uplink') user.uplink = value;
+            else user.downlink = value;
+            result.set(id, user);
+        }
+        return Array.from(result.values());
+    }
+}

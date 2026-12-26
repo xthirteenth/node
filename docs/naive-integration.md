@@ -1,6 +1,6 @@
 # AEXVA NaiveProxy integration — isolated engine lab
 
-Status: **experimental; no production wiring, no deployment, no subscription exposure.**
+Status: **experimental Node integration; no production deployment or subscription exposure.**
 The working Mieru and Xray branch is untouched.
 
 ## Phase 1: engine verification
@@ -62,6 +62,18 @@ snapshot. The panel must acquire a per-node transaction lock and commit the
 next baseline and usage increments together in PostgreSQL. Do **not** feed
 Naive cumulative counters into the existing reset-style user stats endpoint:
 that workflow acknowledges before the downstream accounting transaction.
+
+## Node candidate
+
+The Node branch now recognizes a single `naive` inbound, treats it as an
+independent authorization tag, filters it from Xray's configuration, and
+reconciles all granted/revoked accounts in one sing-box process replacement.
+Set `NAIVE_ENABLED=true`, provide a trusted certificate and key at
+`NAIVE_CERT_PATH`/`NAIVE_KEY_PATH`, and mount a persistent private `/var/lib/naive`.
+The internal stats API is loopback-only; the authenticated node endpoint
+`GET /node/stats/naive-cumulative-stats` reads durable cumulative snapshots.
+The node image is a DEV candidate, not an instruction to expose its listener.
+Verify DNS/private-network isolation before enabling any public access.
 
 ## Blocking work before enabling Naive on AEXVA
 

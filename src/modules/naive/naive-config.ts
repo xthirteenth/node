@@ -106,3 +106,51 @@ export function parseNaiveUserStats(stats: NaiveStat[]) {
     }
     return Array.from(users.values()).sort((a, b) => a.username.localeCompare(b.username));
 }
+
+/** Node config is separate from the loopback echo-only test fixture. It is
+ * explicitly opt-in and requires a trusted externally provisioned TLS pair.
+ * Resolve names before enforcing destination restrictions. HTTP/2 TCP only. */
+export function buildNaiveNodeConfig(
+    settings: Omit<NaiveLabSettings, 'targetPort'>,
+    users: NaiveUser[],
+) {
+    const fixture = buildNaiveLabConfig(
+        {
+            ...settings,
+            targetPort: [18080, 18081, 18082].find(
+                (p) => p !== settings.listenPort && p !== settings.statsPort,
+            )!,
+        },
+        users,
+    );
+    if (!fixture) return null;
+    return {
+        ...fixture,
+        inbounds: fixture.inbounds.map((i) => ({ ...i, tag: 'naive', listen: '0.0.0.0' })),
+        dns: { servers: [{ type: 'local', tag: 'local' }], final: 'local' },
+        route: {
+            rules: [
+                { action: 'resolve', server: 'local' },
+                { ip_is_private: true, action: 'reject' },
+                {
+                    ip_cidr: [
+                        '0.0.0.0/8',
+                        '100.64.0.0/10',
+                        '127.0.0.0/8',
+                        '169.254.0.0/16',
+                        '224.0.0.0/4',
+                        '240.0.0.0/4',
+                        '::/128',
+                        '::1/128',
+                        '::ffff:0:0/96',
+                        'fe80::/10',
+                        'fc00::/7',
+                        'ff00::/8',
+                    ],
+                    action: 'reject',
+                },
+            ],
+            final: 'direct',
+        },
+    };
+}

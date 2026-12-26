@@ -18,6 +18,7 @@ import { ERRORS } from '@libs/contracts/constants/errors';
 import { DropConnectionsEvent } from '../_plugin/events/drop-connections';
 import { InternalService } from '../internal/internal.service';
 import { MitaService } from '../mita/mita.service';
+import { NaiveService } from '../naive/naive.service';
 import {
     AddUserRequestDto,
     AddUsersRequestDto,
@@ -38,6 +39,7 @@ export class HandlerService implements OnModuleInit {
         private readonly internalService: InternalService,
         private readonly eventBus: EventBus,
         private readonly mitaService: MitaService,
+        private readonly naiveService: NaiveService,
     ) {}
 
     public async onModuleInit(): Promise<void> {
@@ -72,7 +74,7 @@ export class HandlerService implements OnModuleInit {
             for (const tag of this.internalService.getXtlsConfigInbounds()) {
                 this.logger.debug(`Removing user: ${userId} from tag: ${tag}`);
 
-                if (!this.mitaService.isMieruTag(tag))
+                if (!this.mitaService.isMieruTag(tag) && !this.naiveService.isNaiveTag(tag))
                     await this.xtlsApi.handler.removeUser(tag, userId);
 
                 if (hashData.prevVlessUuid) {
@@ -91,10 +93,18 @@ export class HandlerService implements OnModuleInit {
             } else {
                 await this.mitaService.removeUsers([userId]);
             }
+            const naiveGrant = requestData.some((i) => this.naiveService.isNaiveTag(i.tag));
+            await this.naiveService.reconcile(
+                naiveGrant ? [{ username: userId, password: hashData.vlessUuid }] : [],
+                [userId],
+            );
             for (const item of requestData) {
                 let tempRes = null;
 
-                if (this.mitaService.isMieruTag(item.tag)) {
+                if (
+                    this.mitaService.isMieruTag(item.tag) ||
+                    this.naiveService.isNaiveTag(item.tag)
+                ) {
                     await this.internalService.addUserToInbound(item.tag, hashData.vlessUuid);
                     continue;
                 }
@@ -215,6 +225,7 @@ export class HandlerService implements OnModuleInit {
 
             if (inboundTags.size === 0) {
                 await this.mitaService.removeUsers([username]);
+                await this.naiveService.reconcile([], [username]);
                 return ok(new RemoveUserResponseModel(true, null));
             }
 
@@ -223,7 +234,7 @@ export class HandlerService implements OnModuleInit {
             for (const tag of inboundTags) {
                 this.logger.debug(`Removing user: ${username} from tag: ${tag}`);
 
-                if (this.mitaService.isMieruTag(tag)) {
+                if (this.mitaService.isMieruTag(tag) || this.naiveService.isNaiveTag(tag)) {
                     await this.internalService.removeUserFromInbound(tag, hashData.vlessUuid);
                     continue;
                 }
@@ -235,6 +246,7 @@ export class HandlerService implements OnModuleInit {
 
             this.eventBus.publish(new DropConnectionsEvent(userIps));
             await this.mitaService.removeUsers([username]);
+            await this.naiveService.reconcile([], [username]);
 
             if (response.length && response.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(response, null, 2));
@@ -272,14 +284,17 @@ export class HandlerService implements OnModuleInit {
 
             for (const user of users) {
                 for (const tag of this.internalService.getXtlsConfigInbounds()) {
-                    if (!this.mitaService.isMieruTag(tag))
+                    if (!this.mitaService.isMieruTag(tag) && !this.naiveService.isNaiveTag(tag))
                         await this.xtlsApi.handler.removeUser(tag, user.userData.userId);
 
                     await this.internalService.removeUserFromInbound(tag, user.userData.hashUuid);
                 }
 
                 for (const item of user.inboundData) {
-                    if (this.mitaService.isMieruTag(item.tag)) {
+                    if (
+                        this.mitaService.isMieruTag(item.tag) ||
+                        this.naiveService.isNaiveTag(item.tag)
+                    ) {
                         await this.internalService.addUserToInbound(
                             item.tag,
                             user.userData.vlessUuid,
@@ -383,6 +398,16 @@ export class HandlerService implements OnModuleInit {
                 })),
             );
 
+            const naiveAuthorized = users.filter((u) =>
+                u.inboundData.some((i) => this.naiveService.isNaiveTag(i.tag)),
+            );
+            await this.naiveService.reconcile(
+                naiveAuthorized.map((u) => ({
+                    username: u.userData.userId,
+                    password: u.userData.vlessUuid,
+                })),
+                users.map((u) => u.userData.userId),
+            );
             return ok(new AddUserResponseModel(true, null));
         } catch (error) {
             this.logger.error(error);
@@ -411,6 +436,10 @@ export class HandlerService implements OnModuleInit {
 
             if (inboundTags.size === 0) {
                 await this.mitaService.removeUsers(data.users.map((user) => user.userId));
+                await this.naiveService.reconcile(
+                    [],
+                    data.users.map((user) => user.userId),
+                );
                 return ok(new RemoveUserResponseModel(true, null));
             }
 
@@ -428,7 +457,7 @@ export class HandlerService implements OnModuleInit {
                 for (const tag of inboundTags) {
                     this.logger.debug(`Removing user: ${userId} from tag: ${tag}`);
 
-                    if (this.mitaService.isMieruTag(tag)) {
+                    if (this.mitaService.isMieruTag(tag) || this.naiveService.isNaiveTag(tag)) {
                         await this.internalService.removeUserFromInbound(tag, hashUuid);
                         continue;
                     }
@@ -442,6 +471,10 @@ export class HandlerService implements OnModuleInit {
             }
 
             await this.mitaService.removeUsers(data.users.map((user) => user.userId));
+            await this.naiveService.reconcile(
+                [],
+                data.users.map((user) => user.userId),
+            );
 
             if (removeUsersResponse.length && removeUsersResponse.every((res) => !res.isOk)) {
                 this.logger.error(JSON.stringify(removeUsersResponse, null, 2));

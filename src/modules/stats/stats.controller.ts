@@ -1,10 +1,11 @@
 import { Body, Controller, Get, Post, UseFilters, UseGuards } from '@nestjs/common';
 
-import { JwtDefaultGuard } from '@common/guards/jwt-guards';
 import { HttpExceptionFilter } from '@common/exception';
+import { JwtDefaultGuard } from '@common/guards/jwt-guards';
 import { errorHandler } from '@common/helpers';
 import { STATS_CONTROLLER, STATS_ROUTES } from '@libs/contracts/api/controllers/stats';
 
+import { NaiveService } from '../naive/naive.service';
 import {
     GetAllInboundsStatsRequestDto,
     GetAllInboundsStatsResponseDto,
@@ -36,6 +37,7 @@ export class StatsController {
     constructor(
         private readonly statsService: StatsService,
         private readonly geocheckService: GeocheckService,
+        private readonly naiveService: NaiveService,
     ) {}
 
     @Post(STATS_ROUTES.GET_USER_ONLINE_STATUS)
@@ -68,6 +70,11 @@ export class StatsController {
         return {
             response: data,
         };
+    }
+
+    @Get('naive-cumulative-stats')
+    public async getNaiveStats() {
+        return { response: { users: await this.naiveService.getCumulativeUsers() } };
     }
 
     @Post(STATS_ROUTES.GET_USERS_STATS)

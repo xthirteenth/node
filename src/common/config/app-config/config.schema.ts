@@ -24,6 +24,9 @@ export const configSchema = z
         INTERNAL_SOCKET_PATH: z.string(),
         XTLS_API_SOCKET_PATH: z.string(),
         MIERU_ENABLED: booleanString(),
+        NAIVE_ENABLED: booleanString(),
+        NAIVE_CERT_PATH: z.string().default('/etc/naive/fullchain.pem'),
+        NAIVE_KEY_PATH: z.string().default('/etc/naive/privkey.pem'),
         MIERU_PORT: z
             .string()
             .default('0')

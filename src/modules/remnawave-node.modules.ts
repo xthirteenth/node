@@ -6,6 +6,7 @@ import { PluginModule } from './_plugin/plugin.module';
 import { AsnLmdbModule } from './asn-lmdb/asn-lmdb.module';
 import { HandlerModule } from './handler/handler.module';
 import { MitaModule } from './mita/mita.module';
+import { NaiveModule } from './naive/naive.module';
 import { NetworkStatsModule } from './network-stats/network-stats.module';
 import { StatsModule } from './stats/stats.module';
 import { XrayModule } from './xray-core/xray.module';
@@ -16,6 +17,7 @@ import { XrayModule } from './xray-core/xray.module';
         AsnLmdbModule,
         NetworkStatsModule,
         MitaModule,
+        NaiveModule,
         PluginModule,
         StatsModule,
         XrayModule,
