@@ -38,6 +38,11 @@ export class MitaService implements OnModuleInit {
     private readonly statsMutex = getSemaphore();
     private readonly configMutex = getSemaphore();
     private synchronized = false;
+    private activeTag: string | null = null;
+
+    public isMieruTag(tag: string): boolean {
+        return this.activeTag === tag;
+    }
     private readonly statsStatePath = '/var/lib/mita/aexva-stats-baseline.json';
     private readonly configFilePath =
         process.env.MITA_CONFIG_JSON_FILE ?? '/var/lib/mita/server.json';
@@ -69,17 +74,21 @@ export class MitaService implements OnModuleInit {
         this.logger.log('Mieru is waiting for an authoritative panel user snapshot.');
     }
 
-    public async syncUsers(users: IMitaUserInput[]): Promise<void> {
+    public async syncUsers(
+        users: IMitaUserInput[],
+        binding: { tag: string; port: number; protocol: 'TCP' | 'UDP' } | null,
+    ): Promise<void> {
         if (!this.isEnabled()) return;
 
         await this.configMutex.acquire();
         try {
-            const nextUsers = this.hashUsers(users);
+            this.activeTag = binding?.tag ?? null;
+            const nextUsers = this.hashUsers(binding ? users : []);
             const previous = await this.readConfig();
             const portBindings = [
                 {
-                    port: this.config.get('MIERU_PORT'),
-                    protocol: this.config.get('MIERU_PROTOCOL'),
+                    port: binding?.port ?? this.config.get('MIERU_PORT'),
+                    protocol: binding?.protocol ?? this.config.get('MIERU_PROTOCOL'),
                 },
             ];
             const oldUsers = Array.isArray(previous.users) ? previous.users : [];
@@ -188,7 +197,13 @@ export class MitaService implements OnModuleInit {
         await this.configMutex.acquire();
         try {
             if (!this.synchronized) throw new Error('Mieru is waiting for a full user sync.');
-            await this.runMita(['delete', 'user', ...uniqueUsernames]);
+            const previous = await this.readConfig();
+            const old = Array.isArray(previous.users) ? previous.users : [];
+            const remaining = old.filter((u) => !uniqueUsernames.includes(u.name));
+            if (remaining.length === old.length) return;
+            await this.applyConfigPatch({ ...previous, users: remaining }, true);
+            // Discard authenticated multiplexed sessions as well as future logins.
+            await this.stopProxy();
             if (await this.hasUsers()) {
                 await this.ensureProxyRunning();
             } else {
