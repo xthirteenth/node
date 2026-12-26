@@ -67,17 +67,21 @@ that workflow acknowledges before the downstream accounting transaction.
 
 The Node branch now recognizes a single `naive` inbound, treats it as an
 independent authorization tag, filters it from Xray's configuration, and
-reconciles all granted/revoked accounts in one sing-box process replacement.
+reconciles granted/revoked accounts through a private, mode-0600 Unix socket.
+User list changes atomically replace live authorization, without restarting sing-box;
+revoked users and changed credentials have their affected streams closed.
+Listener or TLS configuration changes still require a process replacement.
+A failed control request fails closed.
 Set `NAIVE_ENABLED=true`, provide a trusted certificate and key at
 `NAIVE_CERT_PATH`/`NAIVE_KEY_PATH`, and mount a persistent private `/var/lib/naive`.
 The internal stats API is loopback-only; the authenticated node endpoint
 `GET /node/stats/naive-cumulative-stats` reads durable cumulative snapshots.
-The pinned DEV node image is `ghcr.io/xthirteenth/node:sha-52791bda465e53b6daa5ef57a6fabfc5ed8be0d1`.
+The pinned DEV node image is `ghcr.io/xthirteenth/node:sha-5596b738862398b89fc1d7bf15946d0d4186fab9`.
 On DEV the Naive host uses a separately assigned squad, port 18446 and a trusted
 certificate hostname. The unauthenticated statistics listener is never exposed.
 Real HTTP traffic and invalid credentials were verified, as was rejection of
-a loopback destination. The public hostname was tested from DEV itself; an
-external client/network test is still needed.
+a loopback destination. The public hostname was tested from DEV itself; the project owner also reported
+working mobile traffic on the preceding DEV candidate.
 
 ### DEV acceptance
 
@@ -89,17 +93,25 @@ external client/network test is still needed.
   increased after a node container replacement.
 - No separate MySQL service. No changes to production services.
 
+## Dynamic authorization and accounting
+
+- CI exercises simultaneous authenticated HTTP/2 streams, live revocation,
+  unchanged surviving streams, newly granted users, and per-user counters.
+- Naive active authenticated stream IDs are exposed on the private control socket
+  and included in the cumulative stats endpoint; the panel merges and deduplicates
+  them with recent traffic on other protocols. First-connected events are emitted
+  only after the accounting transaction commits.
+- Mieru node totals use an independent persistent cursor; node polling does not
+  consume the per-user counter deltas.
+- Limits are enforced by the existing periodic quota watchdog, not synchronously
+  on every packet. Xray and Mieru online are traffic-based estimates.
+
 ## Remaining production-readiness gates
 
-1. **User lifecycle and accounting:** sing-box V2Ray API counters are in memory
-   and disappear when the box reloads. See upstream issue
-   [#4059](https://github.com/SagerNet/sing-box/issues/4059). Its inbound config
-   users are static. A production design must prevent traffic accounting loss
-   during additions, revocations and restarts, including traffic in flight;
-   merely polling immediately before restart does not guarantee this. Either
-   implement a stable dynamic authorization/accounting adapter or explicitly
-   validate a quiesce/drain protocol with durable counters and crash behavior.
-   Wire full reconciliation, incremental user updates and fail-closed health.
+1. **User lifecycle and accounting:** live authorization is implemented and CI-tested.
+   Still stress-test high churn, fail-closed recovery, long-running clients and
+   crash behavior. Accounting cannot guarantee zero loss from an abrupt process
+   interruption, and quotas are periodic rather than packet-exact.
 2. **Node and TLS:** separate listener, externally provisioned trusted certificate
    with renewal, no public stats API, private/link-local/metadata egress policy,
    DNS rebinding protections, health and bounded failure recovery; package the
@@ -111,4 +123,4 @@ external client/network test is still needed.
    of Naive support. Validate Android and iOS engine builds separately, including
    TLS, real traffic, DNS, IPv6 and reconnection. HTTP/3 is a separate phase.
 
-Do not promote this DEV candidate to production while these gates are outstanding. User-list changes currently replace the sing-box child, interrupting other active Naive sessions; a production hot-reload design is still needed. Billing is not fully crash-proof, and Naive-specific online metrics/first-connect event parity and client compatibility must be validated.
+Do not promote this DEV candidate to production while these gates are outstanding. Billing is not fully crash-proof; validate client compatibility, monitoring, and recovery under load.
