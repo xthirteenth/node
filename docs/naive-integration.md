@@ -1,7 +1,7 @@
-# AEXVA NaiveProxy integration — isolated engine lab
+# AEXVA NaiveProxy integration
 
-Status: **experimental Node integration; no production deployment or subscription exposure.**
-The working Mieru and Xray branch is untouched.
+Status: **DEV candidate verified end-to-end (HTTP/2 TCP). Not production-ready.**
+The Mieru/Xray release branch remains unchanged.
 
 ## Phase 1: engine verification
 
@@ -53,13 +53,13 @@ PostgreSQL database remains the subscription/billing authority.
   revocation/restart, and immediate restoration after SIGKILL following the statistics RPC.
   This is not yet strict crash-proof quota billing.
 
-## Phase 3: cumulative billing contract (not wired)
+## Phase 3: cumulative billing contract (wired on DEV)
 
 `calculateNaiveUsage` validates decimal-string int64 totals, rejects lost or
 regressed counters, and computes exact per-user increments. Replaying a sample
 against its committed baseline is a no-op. Retired users remain in the counter
-snapshot. The panel must acquire a per-node transaction lock and commit the
-next baseline and usage increments together in PostgreSQL. Do **not** feed
+snapshot. The panel acquires a per-node transaction lock and commits the next baseline
+and usage increments together in PostgreSQL (backend 0369431). Do **not** feed
 Naive cumulative counters into the existing reset-style user stats endpoint:
 that workflow acknowledges before the downstream accounting transaction.
 
@@ -72,10 +72,24 @@ Set `NAIVE_ENABLED=true`, provide a trusted certificate and key at
 `NAIVE_CERT_PATH`/`NAIVE_KEY_PATH`, and mount a persistent private `/var/lib/naive`.
 The internal stats API is loopback-only; the authenticated node endpoint
 `GET /node/stats/naive-cumulative-stats` reads durable cumulative snapshots.
-The node image is a DEV candidate, not an instruction to expose its listener.
-Verify DNS/private-network isolation before enabling any public access.
+The pinned DEV node image is `ghcr.io/xthirteenth/node:sha-52791bda465e53b6daa5ef57a6fabfc5ed8be0d1`.
+On DEV the Naive host uses a separately assigned squad, port 18446 and a trusted
+certificate hostname. The unauthenticated statistics listener is never exposed.
+Real HTTP traffic and invalid credentials were verified, as was rejection of
+a loopback destination. The public hostname was tested from DEV itself; an
+external client/network test is still needed.
 
-## Blocking work before enabling Naive on AEXVA
+### DEV acceptance
+
+- Four independent paths: Mieru, VLESS Reality, VLESS XHTTP and Naive HTTP/2.
+- All paths granted, Naive only, Mieru/VLESS only, all revoked, all restored.
+- Native links match the authorized real hosts; Naive is `naive+https://`.
+- PostgreSQL migration, replay-safe cumulative accounting and regression rollback
+  tested against an isolated copy of DEV PostgreSQL. The persistent counters
+  increased after a node container replacement.
+- No separate MySQL service. No changes to production services.
+
+## Remaining production-readiness gates
 
 1. **User lifecycle and accounting:** sing-box V2Ray API counters are in memory
    and disappear when the box reloads. See upstream issue
@@ -97,4 +111,4 @@ Verify DNS/private-network isolation before enabling any public access.
    of Naive support. Validate Android and iOS engine builds separately, including
    TLS, real traffic, DNS, IPv6 and reconnection. HTTP/3 is a separate phase.
 
-Do not advertise Naive or open it to the network while these gates are outstanding.
+Do not promote this DEV candidate to production while these gates are outstanding. User-list changes currently replace the sing-box child, interrupting other active Naive sessions; a production hot-reload design is still needed. Billing is not fully crash-proof, and Naive-specific online metrics/first-connect event parity and client compatibility must be validated.
