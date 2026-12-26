@@ -39,6 +39,10 @@ PostgreSQL database remains the subscription/billing authority.
 - Checkpoint once per second while counters change and on orderly engine close.
   Missing file means an intentionally fresh state; persistent volume must not
   be deleted by deployment.
+- Every statistics RPC returns an atomically persisted snapshot, not live counters
+  newer than the checkpoint. This prevents a returned total from rolling back
+  after a process crash. Failed writes fail the RPC rather than returning an
+  uncommitted total.
 - Keep counters cumulative. Reset RPCs are rejected; consumer must persist
   acknowledged baselines and deal with monotonically growing totals.
 - An abrupt power loss/SIGKILL can still lose traffic since the last durable
@@ -46,7 +50,7 @@ PostgreSQL database remains the subscription/billing authority.
   stalls); late in-flight increments during shutdown also need stress testing.
   A database alone cannot make network writes and accounting atomic.
 - CI tests normal auth/traffic, disabled reset, retained counters after
-  revocation/restart, and restoration after SIGKILL once checkpointed.
+  revocation/restart, and immediate restoration after SIGKILL following the statistics RPC.
   This is not yet strict crash-proof quota billing.
 
 ## Blocking work before enabling Naive on AEXVA

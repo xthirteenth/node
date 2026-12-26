@@ -102,6 +102,25 @@ func (p *aexvaStatsPersistence) restore() error {
 func (p *aexvaStatsPersistence) flush() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.flushLocked()
+}
+
+// Only expose counters that have reached durable storage. Otherwise a consumer
+// may acknowledge a value newer than the last checkpoint, then observe a
+// counter regression if the process is killed before the next timer tick.
+func (p *aexvaStatsPersistence) snapshot(reset bool) (map[string]int64, error) {
+	if reset {
+		return nil, errors.New("AEXVA persistent statistics are cumulative; reset is disabled")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := p.flushLocked(); err != nil {
+		return nil, fmt.Errorf("AEXVA stats checkpoint unavailable: %w", err)
+	}
+	return maps.Clone(p.lastState), nil
+}
+
+func (p *aexvaStatsPersistence) flushLocked() error {
 	s := p.service
 	s.access.Lock()
 	state := aexvaStatsDiskState{Version: 1, Counters: make(map[string]int64, len(s.counters))}
@@ -164,18 +183,6 @@ func (p *aexvaStatsPersistence) start() {
 			}
 		}
 	}()
-}
-
-func (p *aexvaStatsPersistence) check(reset bool) error {
-	if reset {
-		return errors.New("AEXVA persistent statistics are cumulative; reset is disabled")
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.lastErr != nil {
-		return fmt.Errorf("AEXVA stats checkpoint unavailable: %w", p.lastErr)
-	}
-	return nil
 }
 
 func (p *aexvaStatsPersistence) close() error {

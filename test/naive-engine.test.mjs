@@ -197,18 +197,13 @@ test('real Naive TLS/H2 auth, echo traffic, user statistics and revocation', {
             assert.deepEqual(firstAfter, stat, 'revocation must not erase the old counters');
             const secondAfter = restored.find(x => x.username === second.username);
             assert.ok(secondAfter && secondAfter.uplink >= payload.length && secondAfter.downlink >= payload.length);
-            // Wait for a durable checkpoint before deliberately killing the isolated engine.
-            let checkpointed = false;
-            for (let i = 0; i < 50; i++) {
-                const state = JSON.parse(await readFile(statePath, 'utf8'));
-                if (state.counters['user>>>43>>>traffic>>>uplink'] >= payload.length &&
-                    state.counters['user>>>43>>>traffic>>>downlink'] >= payload.length) {
-                    checkpointed = true;
-                    break;
-                }
-                await delay(100);
+            // The returned RPC snapshot must already be durable, regardless of
+            // when the periodic checkpoint last ran. Kill immediately after it.
+            const checkpoint = JSON.parse(await readFile(statePath, 'utf8'));
+            for (const user of restored) {
+                assert.equal(checkpoint.counters[`user>>>${user.username}>>>traffic>>>uplink`] ?? 0, user.uplink);
+                assert.equal(checkpoint.counters[`user>>>${user.username}>>>traffic>>>downlink`] ?? 0, user.downlink);
             }
-            assert.ok(checkpointed, 'periodic checkpoint must include second user');
             await stop('SIGKILL');
             await start([second]);
             assert.deepEqual(await queryStats(settings.statsPort), restored);

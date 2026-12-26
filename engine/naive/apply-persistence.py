@@ -21,18 +21,44 @@ def replace_once(path, old, new):
 
 stats = base / "stats.go"
 replace_once(stats, "counters  map[string]*atomic.Int64", "counters  map[string]*atomic.Int64\n\tpersistence *aexvaStatsPersistence")
-for method, request, response in (
-    ("GetStats", "GetStatsRequest", "GetStatsResponse"),
-    ("QueryStats", "QueryStatsRequest", "QueryStatsResponse"),
-):
-    signature = f"func (s *StatsService) {method}(ctx context.Context, request *{request}) (*{response}, error) {{"
-    replace_once(stats, signature, signature + """
+# GetStats returns exactly the persisted value, not the live counter.
+replace_once(stats,
+    "func (s *StatsService) GetStats(ctx context.Context, request *GetStatsRequest) (*GetStatsResponse, error) {",
+    """func (s *StatsService) GetStats(ctx context.Context, request *GetStatsRequest) (*GetStatsResponse, error) {
     if s.persistence != nil {
-        if err := s.persistence.check(request.Reset_); err != nil {
-            return nil, err
+        snapshot, err := s.persistence.snapshot(request.Reset_)
+        if err != nil { return nil, err }
+        value, loaded := snapshot[request.Name]
+        if !loaded { return nil, E.New(request.Name, " not found.") }
+        return &GetStatsResponse{Stat: &Stat{Name: request.Name, Value: value}}, nil
+    }""")
+# QueryStats retains upstream filtering behavior but iterates over a private copy
+# of the durable snapshot for persistent engines. Never read a live counter
+# after checkpoint: traffic may be arriving concurrently.
+text = stats.read_text()
+start = text.index("func (s *StatsService) QueryStats(")
+end = text.index("func (s *StatsService) GetSysStats(", start)
+body = text[start:end]
+old = "\tvar response QueryStatsResponse\n\ts.access.Lock()\n\tdefer s.access.Unlock()"
+if body.count(old) != 1 or body.count("range s.counters") != 3:
+    raise SystemExit("Unexpected QueryStats source shape")
+body = body.replace(old, """    var response QueryStatsResponse
+    var counters map[string]*atomic.Int64
+    if s.persistence != nil {
+        snapshot, err := s.persistence.snapshot(request.Reset_)
+        if err != nil { return nil, err }
+        counters = make(map[string]*atomic.Int64, len(snapshot))
+        for name, value := range snapshot {
+            counter := &atomic.Int64{}
+            counter.Store(value)
+            counters[name] = counter
         }
-    }
-""")
+    } else {
+        s.access.Lock()
+        defer s.access.Unlock()
+        counters = s.counters
+    }""", 1).replace("range s.counters", "range counters")
+stats.write_text(text[:start] + body + text[end:])
 
 server = base / "server.go"
 replace_once(server, '"net/http"', '"net/http"\n\t"os"')
