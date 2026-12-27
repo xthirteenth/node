@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import type { MieruPortBinding } from './native-protocol-options';
+
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 import { TypedConfigService } from '@common/config/app-config/typed-config.service';
@@ -77,7 +79,7 @@ export class MitaService implements OnModuleInit {
 
     public async syncUsers(
         users: IMitaUserInput[],
-        binding: { tag: string; port: number; protocol: 'TCP' | 'UDP' } | null,
+        binding: { tag: string; port: number; protocol: 'TCP' | 'UDP'; bindings?: MieruPortBinding[]; mtu?: number } | null,
     ): Promise<void> {
         if (!this.isEnabled()) return;
 
@@ -86,7 +88,7 @@ export class MitaService implements OnModuleInit {
             this.activeTag = binding?.tag ?? null;
             const nextUsers = this.hashUsers(binding ? users : []);
             const previous = await this.readConfig();
-            const portBindings = [
+            const portBindings = binding?.bindings ?? [
                 {
                     port: binding?.port ?? this.config.get('MIERU_PORT'),
                     protocol: binding?.protocol ?? this.config.get('MIERU_PROTOCOL'),
@@ -96,9 +98,10 @@ export class MitaService implements OnModuleInit {
             const unchanged =
                 this.synchronized &&
                 JSON.stringify(oldUsers) === JSON.stringify(nextUsers) &&
-                JSON.stringify(previous.portBindings) === JSON.stringify(portBindings);
+                JSON.stringify(previous.portBindings) === JSON.stringify(portBindings) &&
+                (previous.mtu ?? 0) === (binding?.mtu ?? 0);
             if (!unchanged) {
-                await this.applyConfigPatch({ ...previous, portBindings, users: nextUsers }, true);
+                await this.applyConfigPatch({ ...previous, portBindings, mtu: binding?.mtu ?? 0, users: nextUsers }, true);
             }
             const status = await this.runMita(['status']);
             if (nextUsers.length === 0) {

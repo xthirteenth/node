@@ -9,6 +9,8 @@ export interface NaiveLabSettings {
     targetPort: number;
     certificatePath: string;
     keyPath: string;
+    tlsMinVersion?: '1.2' | '1.3';
+    tlsMaxVersion?: '1.2' | '1.3';
 }
 
 /**
@@ -63,6 +65,8 @@ export function buildNaiveLabConfig(
                     enabled: true,
                     certificate_path: settings.certificatePath,
                     key_path: settings.keyPath,
+                    ...(settings.tlsMinVersion ? { min_version: settings.tlsMinVersion } : {}),
+                    ...(settings.tlsMaxVersion ? { max_version: settings.tlsMaxVersion } : {}),
                 },
             },
         ],
