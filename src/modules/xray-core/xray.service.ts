@@ -24,8 +24,8 @@ import { RunPreStartCommand } from '../_plugin/commands/run-pre-start/run-pre-st
 import { GetTorrentBlockerStateQuery } from '../_plugin/queries/get-torrent-blocker-state';
 import { InternalService } from '../internal/internal.service';
 import { extractMieruUsers } from '../mita/extract-mieru-users';
-import { parseMieruOptions, parseNaiveTls } from '../mita/native-protocol-options';
 import { MitaService } from '../mita/mita.service';
+import { parseMieruOptions, parseNaiveTls } from '../mita/native-protocol-options';
 import { NaiveService } from '../naive/naive.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { CoreLoaderService } from './core-loader.service';
@@ -325,7 +325,12 @@ export class XrayService implements OnApplicationBootstrap {
                 throw new Error('Invalid Mieru profile');
             }
             const binding = entry
-                ? { tag: entry.tag, port: entry.port, protocol: entry.settings.transport, ...parseMieruOptions(entry.port, entry.settings) }
+                ? {
+                      tag: entry.tag,
+                      port: entry.port,
+                      protocol: entry.settings.transport,
+                      ...parseMieruOptions(entry.port, entry.settings),
+                  }
                 : null;
             await this.mitaService.syncUsers(
                 extractMieruUsers({ inbounds: entries }, binding ? [binding.tag] : []),
@@ -355,7 +360,9 @@ export class XrayService implements OnApplicationBootstrap {
                         entry.port === 18447))
             )
                 throw new Error('Invalid Naive inbound');
-            const binding = entry ? { tag: entry.tag, port: entry.port, ...parseNaiveTls(entry.settings) } : null;
+            const binding = entry
+                ? { tag: entry.tag, port: entry.port, ...parseNaiveTls(entry.settings) }
+                : null;
             await this.naiveService.syncUsers(
                 extractMieruUsers({ inbounds: entries }, binding ? [binding.tag] : []),
                 binding,

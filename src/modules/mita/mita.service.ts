@@ -1,3 +1,5 @@
+import type { MieruPortBinding } from './native-protocol-options';
+
 import { getSemaphore } from '@henrygd/semaphore';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -5,8 +7,6 @@ import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-
-import type { MieruPortBinding } from './native-protocol-options';
 
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
@@ -79,7 +79,14 @@ export class MitaService implements OnModuleInit {
 
     public async syncUsers(
         users: IMitaUserInput[],
-        binding: { tag: string; port: number; protocol: 'TCP' | 'UDP'; bindings?: MieruPortBinding[]; mtu?: number } | null,
+        binding: {
+            tag: string;
+            port: number;
+            protocol: 'TCP' | 'UDP';
+            bindings?: MieruPortBinding[];
+            mtu?: number;
+            tcpIdleSeconds?: number;
+        } | null,
     ): Promise<void> {
         if (!this.isEnabled()) return;
 
@@ -94,14 +101,27 @@ export class MitaService implements OnModuleInit {
                     protocol: binding?.protocol ?? this.config.get('MIERU_PROTOCOL'),
                 },
             ];
+            const oldAdvanced = (previous.advancedSettings ?? {}) as Record<string, unknown>;
+            const idleTimeout = binding?.tcpIdleSeconds ? String(binding.tcpIdleSeconds) + 's' : '';
+            const advancedSettings = { ...oldAdvanced, tcpIdleTimeout: idleTimeout };
             const oldUsers = Array.isArray(previous.users) ? previous.users : [];
             const unchanged =
                 this.synchronized &&
                 JSON.stringify(oldUsers) === JSON.stringify(nextUsers) &&
                 JSON.stringify(previous.portBindings) === JSON.stringify(portBindings) &&
-                (previous.mtu ?? 0) === (binding?.mtu ?? 0);
+                (previous.mtu ?? 0) === (binding?.mtu ?? 0) &&
+                (oldAdvanced.tcpIdleTimeout ?? '') === idleTimeout;
             if (!unchanged) {
-                await this.applyConfigPatch({ ...previous, portBindings, mtu: binding?.mtu ?? 0, users: nextUsers }, true);
+                await this.applyConfigPatch(
+                    {
+                        ...previous,
+                        portBindings,
+                        mtu: binding?.mtu ?? 0,
+                        advancedSettings,
+                        users: nextUsers,
+                    },
+                    true,
+                );
             }
             const status = await this.runMita(['status']);
             if (nextUsers.length === 0) {
