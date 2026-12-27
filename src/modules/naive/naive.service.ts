@@ -18,7 +18,13 @@ import { TypedConfigService } from '@common/config/app-config/typed-config.servi
 import { buildNaiveNodeConfig, NaiveUser } from './naive-config';
 
 const run = promisify(execFile);
-type Binding = { tag: string; port: number; min?: '1.2' | '1.3'; max?: '1.2' | '1.3' };
+type Binding = {
+    tag: string;
+    port: number;
+    min?: '1.2' | '1.3';
+    max?: '1.2' | '1.3';
+    server?: import('../mita/native-protocol-options').NaiveServerOptions;
+};
 
 @Injectable()
 export class NaiveService implements OnApplicationShutdown {
@@ -105,6 +111,7 @@ export class NaiveService implements OnApplicationShutdown {
                 listenPort: binding.port,
                 tlsMinVersion: binding.min,
                 tlsMaxVersion: binding.max,
+                serverOptions: binding.server,
                 statsPort: this.statsPort,
                 certificatePath: this.config.get('NAIVE_CERT_PATH'),
                 keyPath: this.config.get('NAIVE_KEY_PATH'),

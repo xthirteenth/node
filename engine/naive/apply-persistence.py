@@ -92,10 +92,11 @@ shutil.copyfile(Path(__file__).with_name("aexva_stats_persistence_linux.go"), ba
 # Opt-in dynamic authorization; ordinary upstream Naive behavior remains unchanged.
 naive = root / 'protocol' / 'naive' / 'inbound.go'
 replace_once(naive, '"net/http"', '"net/http"\n\t"os"')
+replace_once(naive, 'networkIsDefault: options.Network == ""', 'options: options,\n\t\tnetworkIsDefault: options.Network == ""')
 replace_once(naive, 'authenticator    *auth.Authenticator', 'authenticator    *auth.Authenticator\n\taexva *aexvaAuthority')
 replace_once(naive, 'if len(options.Users) == 0 {', '''if path := os.Getenv("AEXVA_NAIVE_CONTROL_SOCKET"); path != "" {
-        if len(inbound.network) != 1 || inbound.network[0] != N.NetworkTCP || len(options.Users) != 0 {
-            return nil, E.New("dynamic Naive requires TCP and empty static users")
+        if len(inbound.network) != 1 || (inbound.network[0] != N.NetworkTCP && inbound.network[0] != N.NetworkUDP) || len(options.Users) != 0 {
+            return nil, E.New("dynamic Naive requires exactly one transport and empty static users")
         }
         inbound.aexva = newAexvaAuthority()
     }
@@ -111,7 +112,7 @@ replace_once(naive, '''if authOk {
 		authOk = n.authenticator.Verify(userName, password)
 	}''', '''var session *aexvaSession
     if n.aexva != nil {
-        if request.ProtoMajor != 2 {rejectHTTP(writer,http.StatusBadRequest);return}
+        if request.ProtoMajor != 2 && request.ProtoMajor != 3 {rejectHTTP(writer,http.StatusBadRequest);return}
         dynamicCtx, cancel := context.WithCancel(ctx)
         defer cancel()
         ctx = dynamicCtx

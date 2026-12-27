@@ -25,7 +25,7 @@ import { GetTorrentBlockerStateQuery } from '../_plugin/queries/get-torrent-bloc
 import { InternalService } from '../internal/internal.service';
 import { extractMieruUsers } from '../mita/extract-mieru-users';
 import { MitaService } from '../mita/mita.service';
-import { parseMieruOptions, parseNaiveTls } from '../mita/native-protocol-options';
+import { parseMieruOptions, parseNaiveOptions } from '../mita/native-protocol-options';
 import { NaiveService } from '../naive/naive.service';
 import { GetInterfaceStatsQuery } from '../network-stats/queries/get-interface-stats/get-interface-stats.query';
 import { CoreLoaderService } from './core-loader.service';
@@ -361,7 +361,7 @@ export class XrayService implements OnApplicationBootstrap {
             )
                 throw new Error('Invalid Naive inbound');
             const binding = entry
-                ? { tag: entry.tag, port: entry.port, ...parseNaiveTls(entry.settings) }
+                ? { tag: entry.tag, port: entry.port, ...parseNaiveOptions(entry.settings) }
                 : null;
             await this.naiveService.syncUsers(
                 extractMieruUsers({ inbounds: entries }, binding ? [binding.tag] : []),

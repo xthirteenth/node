@@ -6,7 +6,7 @@ const source = readFileSync(
     new URL('../src/modules/mita/native-protocol-options.ts', import.meta.url),
     'utf8',
 );
-const { parseMieruOptions, parseNaiveTls } = await import(
+const { parseMieruOptions, parseNaiveTls, parseNaiveOptions } = await import(
     'data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64')
 );
 test('legacy Mieru primary only', () =>
@@ -55,4 +55,39 @@ test('validates Mieru idle time and client profile options', () => {
     assert.throws(() => parseMieruOptions(18443, { transport: 'TCP', tcpIdleSeconds: 59 }));
     assert.throws(() => parseMieruOptions(18443, { transport: 'TCP', handshakeMode: 'oops' }));
     assert.throws(() => parseMieruOptions(18443, { transport: 'TCP', multiplexing: 'oops' }));
+});
+
+test('Naive TCP listener and client options are validated and keep legacy defaults', () => {
+    assert.deepEqual(parseNaiveOptions({}).server, { network: 'tcp' });
+    const output = parseNaiveOptions({
+        naiveTcpKeepAlive: 30,
+        naiveTcpFastOpen: true,
+        naiveClientConcurrency: 2,
+        naiveClientWindowMiB: 8,
+        naiveClientUdpOverTcp: true,
+    });
+    assert.deepEqual(output.server, { network: 'tcp', tcp_keep_alive: '30s', tcp_fast_open: true });
+    assert.deepEqual(output.client, {
+        insecure_concurrency: 2,
+        stream_receive_window: '8MB',
+        udp_over_tcp: true,
+    });
+    assert.throws(() => parseNaiveOptions({ naiveClientConcurrency: 9 }));
+    assert.throws(() => parseNaiveOptions({ naiveTcpFastOpen: 'true' }));
+});
+test('Naive QUIC requires TLS 1.3 and validated congestion settings', () => {
+    const output = parseNaiveOptions({
+        naiveTransport: 'h3',
+        naiveCongestion: 'cubic',
+        naiveClientCongestion: 'bbr',
+        naiveClientQuicWindowMiB: 15,
+    });
+    assert.deepEqual(output.server, { network: 'udp', quic_congestion_control: 'cubic' });
+    assert.deepEqual(output.client, {
+        quic: true,
+        quic_congestion_control: 'bbr',
+        quic_session_receive_window: '15MB',
+    });
+    assert.throws(() => parseNaiveOptions({ naiveTransport: 'h3', tlsMaxVersion: '1.2' }));
+    assert.throws(() => parseNaiveOptions({ naiveCongestion: 'invalid' }));
 });

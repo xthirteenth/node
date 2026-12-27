@@ -11,6 +11,7 @@ export interface NaiveLabSettings {
     keyPath: string;
     tlsMinVersion?: '1.2' | '1.3';
     tlsMaxVersion?: '1.2' | '1.3';
+    serverOptions?: import('../mita/native-protocol-options').NaiveServerOptions;
 }
 
 /**
@@ -60,6 +61,7 @@ export function buildNaiveLabConfig(
                 listen: '127.0.0.1',
                 listen_port: settings.listenPort,
                 network: 'tcp',
+                ...settings.serverOptions,
                 users: accounts,
                 tls: {
                     enabled: true,

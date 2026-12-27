@@ -99,7 +99,7 @@ RUN git clone --depth 1 --branch v1.13.13 https://github.com/SagerNet/sing-box.g
     && test "$(git rev-parse HEAD)" = 78b2e12fbdd85e6ec956647d6f79cf0bba85c6ba
 COPY engine/naive /patch
 RUN python3 /patch/apply-persistence.py /src \
-    && CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api -o /usr/local/bin/sing-box ./cmd/sing-box
+    && CGO_ENABLED=0 go build -trimpath -tags with_v2ray_api,with_quic -o /usr/local/bin/sing-box ./cmd/sing-box
 
 FROM scratch AS integration-bin
 
