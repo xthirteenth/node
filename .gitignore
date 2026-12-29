@@ -48,3 +48,5 @@ lerna-debug.log*
 
 /relay/.env
 /relay/state/
+/relay/.env-v2
+/relay/state-v2/
