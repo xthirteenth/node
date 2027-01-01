@@ -91,3 +91,42 @@ test('Naive QUIC requires TLS 1.3 and validated congestion settings', () => {
     assert.throws(() => parseNaiveOptions({ naiveTransport: 'h3', tlsMaxVersion: '1.2' }));
     assert.throws(() => parseNaiveOptions({ naiveCongestion: 'invalid' }));
 });
+
+test('native health distinguishes idle, disabled, stale and operating engines', async () => {
+    const source = readFileSync(
+        new URL('../src/common/utils/native-protocol-health.ts', import.meta.url),
+        'utf8',
+    );
+    const { protocolHealth } = await import(
+        'data:text/javascript;base64,' +
+            Buffer.from(stripTypeScriptTypes(source)).toString('base64')
+    );
+    assert.equal(protocolHealth(false, false, false, false, false), 'disabled');
+    assert.equal(protocolHealth(true, false, true, true, false), 'sync-required');
+    assert.equal(protocolHealth(true, true, false, false, false), 'disabled');
+    assert.equal(protocolHealth(true, true, true, false, false), 'idle');
+    assert.equal(protocolHealth(true, true, true, true, false), 'sync-required');
+    assert.equal(protocolHealth(true, true, true, true, true), 'online');
+});
+
+test('Mieru cursor: repeat, reset, retired client and corrupt state', async () => {
+    const source = readFileSync(
+        new URL('../src/modules/mita/mieru-accounting.ts', import.meta.url),
+        'utf8',
+    );
+    const { calculateMieruUsage, validateMieruStatsState } = await import(
+        'data:text/javascript;base64,' +
+            Buffer.from(stripTypeScriptTypes(source)).toString('base64')
+    );
+    const before = { 42: { uplink: 100, downlink: 200 } };
+    assert.deepEqual(calculateMieruUsage(before, before).usage, []);
+    assert.deepEqual(calculateMieruUsage(before, { 42: { uplink: 125, downlink: 203 } }).usage, [
+        { username: '42', uplink: 25, downlink: 3 },
+    ]);
+    assert.deepEqual(calculateMieruUsage(before, { 42: { uplink: 4, downlink: 8 } }).usage, [
+        { username: '42', uplink: 4, downlink: 8 },
+    ]);
+    assert.deepEqual(calculateMieruUsage(before, {}).baseline, before);
+    assert.throws(() => validateMieruStatsState({ 42: { uplink: -1, downlink: 0 } }));
+    assert.throws(() => validateMieruStatsState([]));
+});

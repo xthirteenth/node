@@ -72,6 +72,11 @@ export class StatsController {
         };
     }
 
+    @Get('aexva-protocol-health')
+    public async getNativeProtocolHealth() {
+        return { response: await this.statsService.getNativeProtocolHealth() };
+    }
+
     @Get('naive-cumulative-stats')
     public async getNaiveStats() {
         return {

@@ -170,8 +170,7 @@ export class XrayService implements OnApplicationBootstrap {
                 }
 
                 if (!shouldRestart) {
-                    await this.syncMieruUsers(body);
-                    await this.syncNaiveUsers(body);
+                    await this.syncNativeUsers(body);
                     return ok(
                         new StartXrayResponseModel(
                             true,
@@ -257,8 +256,7 @@ export class XrayService implements OnApplicationBootstrap {
 
             this.isXrayOnline = true;
 
-            await this.syncMieruUsers(body);
-            await this.syncNaiveUsers(body);
+            await this.syncNativeUsers(body);
             await this.refreshXrayVersion();
 
             this.logger.log(`✔ XRay Core v${this.xrayVersion} is up and running.`);
@@ -307,6 +305,17 @@ export class XrayService implements OnApplicationBootstrap {
         }
     }
 
+    private async syncNativeUsers(body: StartXrayCommand.Request): Promise<void> {
+        const results = await Promise.allSettled([
+            this.syncMieruUsers(body),
+            this.syncNaiveUsers(body),
+        ]);
+        // An unavailable native engine must not prevent the other from applying revocations.
+        if (results.some((result) => result.status === 'rejected')) {
+            throw new Error('Native protocol synchronization failed; check protocol health.');
+        }
+    }
+
     private async syncMieruUsers(body: StartXrayCommand.Request): Promise<void> {
         if (!this.configService.get('MIERU_ENABLED')) return;
         try {
@@ -337,7 +346,6 @@ export class XrayService implements OnApplicationBootstrap {
                 binding,
             );
         } catch (error) {
-            this.isXrayOnline = false;
             await this.mitaService.stop().catch(() => undefined);
             throw error;
         }
@@ -368,7 +376,6 @@ export class XrayService implements OnApplicationBootstrap {
                 binding,
             );
         } catch (error) {
-            this.isXrayOnline = false;
             await this.naiveService.stop();
             throw error;
         }

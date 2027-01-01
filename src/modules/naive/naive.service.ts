@@ -4,7 +4,7 @@ import { getSemaphore } from '@henrygd/semaphore';
 import { ChildProcess, execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { Injectable, OnApplicationShutdown } from '@nestjs/common';
 
 import { TypedConfigService } from '@common/config/app-config/typed-config.service';
+import { protocolHealth, type NativeProtocolHealth } from '@common/utils/native-protocol-health';
 
 import { buildNaiveNodeConfig, NaiveUser } from './naive-config';
 
@@ -46,6 +47,27 @@ export class NaiveService implements OnApplicationShutdown {
     public isNaiveTag(tag: string): boolean {
         return this.binding?.tag === tag;
     }
+    public async getProtocolHealth(): Promise<NativeProtocolHealth> {
+        if (!this.config.get('NAIVE_ENABLED')) return 'disabled';
+        await this.lock.acquire();
+        try {
+            if (!this.synchronized) return 'sync-required';
+            if (!this.binding) return 'disabled';
+            if (!this.child) {
+                this.synchronized = false;
+                return 'sync-required';
+            }
+            await this.control('GET', undefined, 3000);
+            return protocolHealth(true, true, true, this.users.size > 0, true);
+        } catch {
+            this.synchronized = false;
+            await this.stopChild();
+            return 'sync-required';
+        } finally {
+            this.lock.release();
+        }
+    }
+
     public isReady(): boolean {
         return (
             !this.config.get('NAIVE_ENABLED') ||
@@ -131,6 +153,7 @@ export class NaiveService implements OnApplicationShutdown {
             return;
         }
         await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+        await chmod(this.stateDir, 0o700);
         const path = join(this.stateDir, 'config.json');
         await writeFile(path, json, { mode: 0o600 });
         try {
@@ -188,7 +211,11 @@ export class NaiveService implements OnApplicationShutdown {
         throw new Error('Naive engine readiness timeout');
     }
 
-    private async control(method: 'GET' | 'PUT', users?: NaiveUser[]): Promise<string[]> {
+    private async control(
+        method: 'GET' | 'PUT',
+        users?: NaiveUser[],
+        timeout = 15000,
+    ): Promise<string[]> {
         return new Promise((resolve, reject) => {
             const body = users === undefined ? undefined : JSON.stringify(users);
             const req = request(
@@ -239,7 +266,7 @@ export class NaiveService implements OnApplicationShutdown {
                     });
                 },
             );
-            req.setTimeout(15000, () => req.destroy(new Error('Naive control timeout')));
+            req.setTimeout(timeout, () => req.destroy(new Error('Naive control timeout')));
             req.on('error', reject);
             req.end(body);
         });

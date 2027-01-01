@@ -7,6 +7,8 @@ services:
     restart: always
     volumes:
       - mieru-data:/var/lib/mita
+      - naive-data:/var/lib/naive
+      - ${NAIVE_CERT_DIR:-./certificates}:/etc/naive:ro
     cap_add:
       - NET_ADMIN
     ulimits:
@@ -19,6 +21,10 @@ services:
       - MIERU_ENABLED=${MIERU_ENABLED:-false}
       - MIERU_PORT=${MIERU_PORT:-0}
       - MIERU_PROTOCOL=${MIERU_PROTOCOL:-TCP}
+      - NAIVE_ENABLED=${NAIVE_ENABLED:-false}
+      - NAIVE_CERT_PATH=/etc/naive/fullchain.pem
+      - NAIVE_KEY_PATH=/etc/naive/privkey.pem
 
 volumes:
   mieru-data:
+  naive-data:

@@ -3,14 +3,21 @@ import type { MieruPortBinding } from './native-protocol-options';
 import { getSemaphore } from '@henrygd/semaphore';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 import { TypedConfigService } from '@common/config/app-config/typed-config.service';
+import { protocolHealth, type NativeProtocolHealth } from '@common/utils/native-protocol-health';
+
+import {
+    calculateMieruUsage,
+    validateMieruStatsState,
+    type MieruStatsState,
+} from './mieru-accounting';
 
 export interface IMitaUserInput {
     username: string;
@@ -31,8 +38,6 @@ type IMitaMetricGroup = {
 type IMitaMetrics = {
     users?: Record<string, IMitaMetricGroup>;
 };
-
-type IMitaStatsState = Record<string, { uplink: number; downlink: number }>;
 
 @Injectable()
 export class MitaService implements OnModuleInit {
@@ -135,6 +140,27 @@ export class MitaService implements OnModuleInit {
             // Never keep serving a stale authorization snapshot after a failed sync.
             await this.stopProxy().catch(() => undefined);
             throw error;
+        } finally {
+            this.configMutex.release();
+        }
+    }
+
+    /** A dead daemon/listener must be reconciled from the panel, not the disk snapshot. */
+    public async getProtocolHealth(): Promise<NativeProtocolHealth> {
+        if (!this.isEnabled()) return 'disabled';
+        await this.configMutex.acquire();
+        try {
+            if (!this.synchronized) return 'sync-required';
+            if (!this.activeTag) return 'disabled';
+            const hasUsers = await this.hasUsers();
+            const status = await this.runMita(['status'], 3000);
+            const health = protocolHealth(true, true, true, hasUsers, status.includes('RUNNING'));
+            if (health === 'sync-required') this.synchronized = false;
+            return health;
+        } catch {
+            this.synchronized = false;
+            await this.stopProxy().catch(() => undefined);
+            return 'sync-required';
         } finally {
             this.configMutex.release();
         }
@@ -254,17 +280,22 @@ export class MitaService implements OnModuleInit {
         try {
             const metricsJson = await this.runMita(['get', 'metrics']);
             const metrics = JSON.parse(metricsJson) as IMitaMetrics;
-            const current: IMitaStatsState = {};
+            const current: MieruStatsState = {};
 
             for (const [username, group] of Object.entries(metrics.users ?? {})) {
                 const uplink = Number(group.UploadBytes ?? 0);
                 const downlink = Number(group.DownloadBytes ?? 0);
-                if (!Number.isFinite(uplink) || !Number.isFinite(downlink)) {
-                    continue;
+                if (
+                    !Number.isSafeInteger(uplink) ||
+                    !Number.isSafeInteger(downlink) ||
+                    uplink < 0 ||
+                    downlink < 0
+                ) {
+                    throw new Error('Invalid Mieru traffic metric');
                 }
                 current[username] = {
-                    uplink: Math.max(0, uplink),
-                    downlink: Math.max(0, downlink),
+                    uplink,
+                    downlink,
                 };
             }
 
@@ -275,27 +306,15 @@ export class MitaService implements OnModuleInit {
                 path,
                 scope === 'node' ? this.statsStatePath : undefined,
             );
-            const usernames = new Set([...Object.keys(current), ...Object.keys(previous)]);
-            const result: IMitaUserStat[] = [];
-
-            for (const username of usernames) {
-                const now = current[username] ?? { uplink: 0, downlink: 0 };
-                const before = previous[username] ?? { uplink: 0, downlink: 0 };
-                const uplink =
-                    now.uplink >= before.uplink ? now.uplink - before.uplink : now.uplink;
-                const downlink =
-                    now.downlink >= before.downlink ? now.downlink - before.downlink : now.downlink;
-
-                if (uplink !== 0 || downlink !== 0) {
-                    result.push({ username, uplink, downlink });
-                }
-            }
-
+            const { usage, baseline } = calculateMieruUsage(
+                previous,
+                validateMieruStatsState(current),
+            );
             if (reset) {
-                await this.writeStatsState({ ...previous, ...current }, path);
+                await this.writeStatsState(baseline, path);
             }
 
-            return result;
+            return usage;
         } finally {
             this.statsMutex.release();
         }
@@ -370,12 +389,12 @@ export class MitaService implements OnModuleInit {
         }
     }
 
-    private runMita(args: string[]): Promise<string> {
+    private runMita(args: string[], timeout = 30_000): Promise<string> {
         return new Promise((resolve, reject) => {
             execFile(
                 this.mitaBinary,
                 args,
-                { encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024 },
+                { encoding: 'utf8', timeout, maxBuffer: 8 * 1024 * 1024 },
                 (error, stdout, stderr) => {
                     if (error) {
                         const details = String(stderr || error.message).trim();
@@ -391,11 +410,10 @@ export class MitaService implements OnModuleInit {
     private async readStatsState(
         path = this.statsStatePath,
         fallback?: string,
-    ): Promise<IMitaStatsState> {
+    ): Promise<MieruStatsState> {
         try {
             const content = await readFile(path, 'utf8');
-            const parsed = JSON.parse(content) as IMitaStatsState;
-            return parsed && typeof parsed === 'object' ? parsed : {};
+            return validateMieruStatsState(JSON.parse(content));
         } catch (error) {
             if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') {
                 return fallback ? this.readStatsState(fallback) : {};
@@ -406,11 +424,23 @@ export class MitaService implements OnModuleInit {
     }
 
     private async writeStatsState(
-        state: IMitaStatsState,
+        state: MieruStatsState,
         path = this.statsStatePath,
     ): Promise<void> {
         const tempPath = `${path}.tmp`;
-        await writeFile(tempPath, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
+        const handle = await open(tempPath, 'w', 0o600);
+        try {
+            await handle.writeFile(JSON.stringify(state), 'utf8');
+            await handle.sync();
+        } finally {
+            await handle.close();
+        }
         await rename(tempPath, path);
+        const dir = await open(dirname(path), 'r');
+        try {
+            await dir.sync();
+        } finally {
+            await dir.close();
+        }
     }
 }

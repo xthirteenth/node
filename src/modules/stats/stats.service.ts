@@ -59,6 +59,14 @@ export class StatsService {
         }
     }
 
+    public async getNativeProtocolHealth() {
+        const [mieru, naive] = await Promise.all([
+            this.mitaService.getProtocolHealth(),
+            this.naiveService.getProtocolHealth(),
+        ]);
+        return { mieru, naive };
+    }
+
     public async getSystemStats(): Promise<TResult<GetSystemStatsResponseModel>> {
         try {
             const response = await this.xtlsSdk.stats.getSysStats();

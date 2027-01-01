@@ -124,3 +124,23 @@ working mobile traffic on the preceding DEV candidate.
    TLS, real traffic, DNS, IPv6 and reconnection. HTTP/3 is a separate phase.
 
 Do not promote this DEV candidate to production while these gates are outstanding. Billing is not fully crash-proof; validate client compatibility, monitoring, and recovery under load.
+
+## Native protocol recovery and health
+
+The authenticated node endpoint GET /node/stats/aexva-protocol-health reports
+Mieru and Naive as disabled, idle, online or sync-required. Health is an internal
+process/control-plane check, not an external data-plane probe. Neither a missing
+process nor a failed authorization update may restart from an old user list.
+The panel polls the health endpoint every ten seconds and queues a fresh config
+and user snapshot for enabled nodes; recovery attempts are rate limited to one
+per minute per node. A healthy Xray core with unchanged configuration does not
+need a restart. Existing nodes without the endpoint are reported as unknown.
+
+The production Compose template now includes private persistent Mieru and Naive
+state volumes. Mount the actual trusted certificate directory separately. Never
+delete state volumes during updates. Mieru cursor writes are validated and
+fsynced, including the parent directory. Naive's cumulative checkpoints are
+restored by the engine and acknowledged transactionally by the panel.
+Mieru's reset-style accounting still cannot guarantee exact billing across a
+lost poll, daemon counter reset, or abrupt crash; no claim of crash-proof
+accounting is made. Test restart/revoke scenarios before deploying.
