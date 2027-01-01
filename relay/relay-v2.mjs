@@ -10,7 +10,8 @@ const routeKey = (protocol, port) => `${protocol}:${port}`;
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 
 // Every listener and target is pinned by the operator at installation, not by an API caller.
-export function startRelayV2({ dir, ports, exitPorts = ports, controlPort, targetAddress, bindAddress = '0.0.0.0', controlAddress = '0.0.0.0' }) {
+export function startRelayV2({ dir, ports, exitPorts = ports, controlPort, targetAddress, bindAddress = '0.0.0.0', controlAddress = '0.0.0.0', controlAllowedIPv4 }) {
+    if (controlAllowedIPv4 && !isIPv4(controlAllowedIPv4)) throw Error('Invalid control source address');
     const token = readFileSync(`${dir}/token`, 'utf8').trim();
     const allow = new Map(ports.map(({ protocol, port }) => [routeKey(protocol, port), { protocol, port }]));
     const exitAllow = new Set(exitPorts.map(({ protocol, port }) => routeKey(protocol, port)));
@@ -103,6 +104,8 @@ export function startRelayV2({ dir, ports, exitPorts = ports, controlPort, targe
     const expected = Buffer.from(`Bearer ${token}`);
     const api = createServer({ cert: readFileSync(`${dir}/cert.pem`), key: readFileSync(`${dir}/key.pem`) }, async (req, res) => {
         const reply = (status, obj) => { res.writeHead(status, {'content-type':'application/json'}); res.end(JSON.stringify(obj)); };
+        const remote = (req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+        if (controlAllowedIPv4 && remote !== controlAllowedIPv4) return reply(403, {ok:false});
         const got = Buffer.from(req.headers.authorization || '');
         if (got.length !== expected.length || !timingSafeEqual(got, expected)) return reply(401, {ok:false});
         if (req.url !== '/v2/routes' || req.method !== 'PUT') return reply(404, {ok:false});
@@ -141,5 +144,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         controlPort: Number(process.env.RELAY_CONTROL_PORT || 9443),
         targetAddress: process.env.RELAY_TARGET_ADDRESS,
         bindAddress: process.env.RELAY_BIND_ADDRESS || '0.0.0.0',
-        controlAddress: process.env.RELAY_CONTROL_ADDRESS || '0.0.0.0' });
+        controlAddress: process.env.RELAY_CONTROL_ADDRESS || '0.0.0.0',
+        controlAllowedIPv4: process.env.RELAY_CONTROL_ALLOWED_IPV4 });
 }

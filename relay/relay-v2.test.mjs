@@ -21,14 +21,15 @@ test('authenticated multiple TCP/UDP routes, reject foreign targets, clear route
     const udpPort = udp.address().port;
     async function reservePort() { const s=createServer(); s.listen(0,'127.0.0.1'); await once(s,'listening'); const p=s.address().port; await new Promise(resolve=>s.close(resolve)); return p; }
     const entry1=await reservePort(), entry2=await reservePort(), control=await reservePort();
-    const relay = startRelayV2({dir,ports:[{protocol:'TCP',port:entry1},{protocol:'TCP',port:entry2},{protocol:'UDP',port:entry2}],exitPorts:[{protocol:'TCP',port:targetPort},{protocol:'UDP',port:udpPort}],controlPort:control,targetAddress:'127.0.0.1',bindAddress:'127.0.0.1',controlAddress:'127.0.0.1'});
+    const relay = startRelayV2({dir,ports:[{protocol:'TCP',port:entry1},{protocol:'TCP',port:entry2},{protocol:'UDP',port:entry2}],exitPorts:[{protocol:'TCP',port:targetPort},{protocol:'UDP',port:udpPort}],controlPort:control,targetAddress:'127.0.0.1',bindAddress:'127.0.0.1',controlAddress:'127.0.0.1',controlAllowedIPv4:'127.0.0.1'});
     t.after(()=>{relay.close(); echo.close(); udp.close(); rmSync(dir,{recursive:true,force:true});});
     const ca=readFileSync(join(dir,'cert.pem'));
-    const put=(routes,secret=token,nodeUuid=id)=>new Promise((resolve,reject)=>{
-        const req=request({hostname:'127.0.0.1',port:control,path:'/v2/routes',method:'PUT',ca,headers:{Authorization:`Bearer ${secret}`}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});req.on('error',reject);req.end(JSON.stringify({nodeUuid,routes}));
+    const put=(routes,secret=token,nodeUuid=id,localAddress='127.0.0.1')=>new Promise((resolve,reject)=>{
+        const req=request({hostname:'127.0.0.1',localAddress,port:control,path:'/v2/routes',method:'PUT',ca,headers:{Authorization:`Bearer ${secret}`}},res=>{res.resume();res.on('end',()=>resolve(res.statusCode));});req.on('error',reject);req.end(JSON.stringify({nodeUuid,routes}));
     });
     const route=(protocol,port,entryPort)=>({address:'127.0.0.1',protocol,port,entryPort});
     const routes=[route('TCP',targetPort,entry1),route('TCP',targetPort,entry2),route('UDP',udpPort,entry2)];
+    assert.equal(await put(routes,token,id,'127.0.0.2'),403);
     assert.equal(await put(routes,'incorrect'),401);
     assert.equal(await put([{...routes[0],address:'8.8.8.8'}]),400);
     assert.equal(await put([{...routes[0],port:22}]),400);

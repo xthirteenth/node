@@ -25,3 +25,18 @@ If the entry and exit already have a working WireGuard tunnel, use the exit peer
 Turning off cascade in the panel restores direct endpoints for future subscriptions. It does **not** close the relay or invalidate profiles cached by clients. To stop the entry service, use `docker compose --env-file .env-v2 -p aexva-relay-v2 -f compose-v2.yml stop` on that relay. User or squad revocation is still enforced on the exit. A changed node address invalidates the published cascade mappings until reprovisioned. The legacy one-port v1 relay remains supported as a separate deployment. This release requires an explicit entry VPS and real end-to-end testing before production rollout.
 
 Run the isolated tests: `node --test relay/relay-v2.test.mjs` from repository root (Node 24 and OpenSSL).
+
+## Panel-generated automatic installer
+
+The panel will generate a unique, expiring enrollment plan for the selected exit
+node and a command pinned to a relay source revision. Run it on a dedicated
+Debian/Ubuntu entry VPS with the selected public IPv4 assigned locally.
+The installer installs Docker Compose v2 if needed, validates the configured TCP
+and UDP port allowlists, refuses existing deployments and occupied sockets,
+creates a management token and certificate, starts the relay, restricts management
+to the panel's IPv4, and claims the enrollment. It does not accept a generic
+admin token, discover unrelated ports, enable a disabled firewall, or stop
+unrelated services. Provider firewalls must allow the listed data ports and
+management from the panel's IP. NAT and existing relay migrations use the
+manual installer. If enrollment fails, credentials are retained in
+/opt/aexva-relay-v2; use the manual cascade form after correcting connectivity.
